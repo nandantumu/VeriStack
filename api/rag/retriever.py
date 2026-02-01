@@ -64,11 +64,18 @@ class RAGRetriever:
         query_vector = await self._embed_query(query)
         
         # Search in Qdrant
-        search_results = self.qdrant.search(
-            collection_name=self.collection_name,
-            query_vector=query_vector,
-            limit=top_k
-        )
+        try:
+            search_results = self.qdrant.search(
+                collection_name=self.collection_name,
+                query_vector=query_vector,
+                limit=top_k
+            )
+        except Exception as e:
+            # Handle case where collection doesn't exist or other Qdrant errors
+            error_msg = str(e)
+            if "404" in error_msg or "not found" in error_msg.lower():
+                raise ValueError(f"Collection '{self.collection_name}' does not exist in Qdrant. Please upload and process documents first.")
+            raise
         
         # Extract passages and metadata
         passages = []

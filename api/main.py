@@ -8,6 +8,7 @@ from fastapi.responses import StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from qdrant_client import QdrantClient
+from qdrant_client.models import Distance, VectorParams
 from typing import List
 
 from models.db_session import get_db
@@ -34,15 +35,46 @@ app.add_middleware(
 
 # Configuration
 PDF_STORAGE_PATH = os.getenv("PDF_STORAGE_PATH", "/data/pdfs")
-QDRANT_URL = os.getenv("QDRANT_URL", "http://localhost:6333")
-EMBED_URL = os.getenv("EMBED_URL", "http://localhost:8080")
-OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434")
-COLLECTION_NAME = os.getenv("QDRANT_COLLECTION_NAME", "documents")
+
+# Build QDRANT_URL from QDRANT_HOST and QDRANT_PORT (from docker-compose)
+QDRANT_HOST = os.getenv("QDRANT_HOST", "localhost")
+QDRANT_PORT = os.getenv("QDRANT_PORT", "6333")
+QDRANT_URL = os.getenv("QDRANT_URL", f"http://{QDRANT_HOST}:{QDRANT_PORT}")
+
+# Use environment variables from docker-compose.yml
+EMBED_URL = os.getenv("EMBED_SERVICE_URL", os.getenv("EMBED_URL", "http://localhost:8080"))
+OLLAMA_URL = os.getenv("LLM_SERVICE_URL", os.getenv("OLLAMA_URL", "http://localhost:11434"))
+LLM_MODEL = os.getenv("LLM_MODEL", "qwen2.5:14b")
+COLLECTION_NAME = os.getenv("QDRANT_COLLECTION", os.getenv("QDRANT_COLLECTION_NAME", "documents"))
 
 # Initialize clients
 qdrant_client = QdrantClient(url=QDRANT_URL)
 retriever = RAGRetriever(qdrant_client, EMBED_URL, COLLECTION_NAME)
-llm_client = OllamaClient(OLLAMA_URL)
+llm_client = OllamaClient(OLLAMA_URL, LLM_MODEL)
+
+
+def ensure_collection_exists():
+    """Ensure Qdrant collection exists with correct configuration."""
+    try:
+        collections = qdrant_client.get_collections().collections
+        collection_names = [c.name for c in collections]
+        
+        if COLLECTION_NAME not in collection_names:
+            # Create collection (dimension 384 for bge-small-en-v1.5)
+            embedding_dim = int(os.getenv("EMBEDDING_DIMENSION", "384"))
+            qdrant_client.create_collection(
+                collection_name=COLLECTION_NAME,
+                vectors_config=VectorParams(size=embedding_dim, distance=Distance.COSINE)
+            )
+            print(f"Created Qdrant collection '{COLLECTION_NAME}' with dimension {embedding_dim}")
+        else:
+            print(f"Qdrant collection '{COLLECTION_NAME}' already exists")
+    except Exception as e:
+        print(f"Warning: Could not ensure collection exists: {e}")
+
+
+# Ensure collection exists on startup
+ensure_collection_exists()
 
 
 @app.get("/health", response_model=HealthResponse)
