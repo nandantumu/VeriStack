@@ -1,0 +1,275 @@
+"""Main FastAPI application."""
+
+import os
+import uuid
+import aiofiles
+from fastapi import FastAPI, UploadFile, File, Depends, HTTPException
+from fastapi.responses import StreamingResponse
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.orm import Session
+from qdrant_client import QdrantClient
+from typing import List
+
+from models.db_session import get_db
+from models.database import Document, IngestionJob
+from models.schemas import (
+    DocumentResponse,
+    ChatMessage,
+    ChatResponse,
+    HealthResponse
+)
+from rag.retriever import RAGRetriever
+from rag.llm_client import OllamaClient
+
+app = FastAPI(title="VeriStack API", version="1.0.0")
+
+# CORS middleware
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # In production, restrict this
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# Configuration
+PDF_STORAGE_PATH = os.getenv("PDF_STORAGE_PATH", "/data/pdfs")
+QDRANT_URL = os.getenv("QDRANT_URL", "http://localhost:6333")
+EMBED_URL = os.getenv("EMBED_URL", "http://localhost:8080")
+OLLAMA_URL = os.getenv("OLLAMA_URL", "http://localhost:11434")
+COLLECTION_NAME = os.getenv("QDRANT_COLLECTION_NAME", "documents")
+
+# Initialize clients
+qdrant_client = QdrantClient(url=QDRANT_URL)
+retriever = RAGRetriever(qdrant_client, EMBED_URL, COLLECTION_NAME)
+llm_client = OllamaClient(OLLAMA_URL)
+
+
+@app.get("/health", response_model=HealthResponse)
+async def health(db: Session = Depends(get_db)):
+    """Health check endpoint."""
+    services = {
+        "database": "unknown",
+        "qdrant": "unknown",
+        "embed": "unknown",
+        "ollama": "unknown"
+    }
+    
+    # Check database
+    try:
+        db.execute("SELECT 1")
+        services["database"] = "healthy"
+    except Exception:
+        services["database"] = "unhealthy"
+    
+    # Check Qdrant
+    try:
+        qdrant_client.get_collections()
+        services["qdrant"] = "healthy"
+    except Exception:
+        services["qdrant"] = "unhealthy"
+    
+    # Check embed service
+    try:
+        import httpx
+        async with httpx.AsyncClient() as client:
+            response = await client.get(f"{EMBED_URL}/health", timeout=5.0)
+            if response.status_code == 200:
+                services["embed"] = "healthy"
+    except Exception:
+        services["embed"] = "unhealthy"
+    
+    # Check Ollama
+    try:
+        import httpx
+        async with httpx.AsyncClient() as client:
+            response = await client.get(f"{OLLAMA_URL}/api/tags", timeout=5.0)
+            if response.status_code == 200:
+                services["ollama"] = "healthy"
+    except Exception:
+        services["ollama"] = "unhealthy"
+    
+    all_healthy = all(v == "healthy" for v in services.values())
+    
+    return HealthResponse(
+        status="healthy" if all_healthy else "degraded",
+        services=services
+    )
+
+
+@app.post("/upload", response_model=DocumentResponse)
+async def upload_file(
+    file: UploadFile = File(...),
+    db: Session = Depends(get_db)
+):
+    """Upload a PDF file for indexing."""
+    if not file.filename.endswith('.pdf'):
+        raise HTTPException(status_code=400, detail="Only PDF files are supported")
+    
+    # Generate unique file ID
+    file_id = str(uuid.uuid4())
+    file_path = f"{file_id}.pdf"
+    full_path = os.path.join(PDF_STORAGE_PATH, file_path)
+    
+    # Ensure directory exists
+    os.makedirs(PDF_STORAGE_PATH, exist_ok=True)
+    
+    # Save file
+    async with aiofiles.open(full_path, 'wb') as f:
+        content = await file.read()
+        await f.write(content)
+    
+    file_size = len(content)
+    
+    # Create document record
+    document = Document(
+        filename=file.filename,
+        file_path=file_path,
+        file_size=file_size,
+        status="pending"
+    )
+    db.add(document)
+    db.flush()
+    
+    # Create ingestion job
+    job = IngestionJob(document_id=document.id, status="pending")
+    db.add(job)
+    db.commit()
+    db.refresh(document)
+    
+    return DocumentResponse.from_orm(document)
+
+
+@app.get("/documents", response_model=List[DocumentResponse])
+async def list_documents(db: Session = Depends(get_db)):
+    """List all documents."""
+    documents = db.query(Document).order_by(Document.created_at.desc()).all()
+    return [DocumentResponse.from_orm(doc) for doc in documents]
+
+
+@app.post("/chat")
+async def chat(message: ChatMessage):
+    """Chat endpoint with RAG."""
+    query = message.message
+    
+    if not query:
+        raise HTTPException(status_code=400, detail="Message cannot be empty")
+    
+    # Retrieve relevant chunks
+    try:
+        retrieved_chunks = await retriever.retrieve(query, top_k=20, rerank_top_n=5)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Retrieval error: {str(e)}")
+    
+    # Build context from retrieved chunks
+    context_parts = []
+    sources = []
+    
+    for chunk in retrieved_chunks:
+        page_info = f"pages {chunk['page_start']}-{chunk['page_end']}"
+        context_parts.append(f"[From {chunk['filename']}, {page_info}]: {chunk['text']}")
+        sources.append({
+            "filename": chunk["filename"],
+            "page_start": chunk["page_start"],
+            "page_end": chunk["page_end"]
+        })
+    
+    context = "\n\n".join(context_parts) if context_parts else "No relevant documents found."
+    
+    # Build system prompt
+    system_prompt = """You are a helpful assistant that answers questions based on the provided document context.
+Use the information from the documents to answer the user's question. If the information is not in the provided context, say so.
+When referencing information, mention which document and pages it came from."""
+    
+    # Build user message with context
+    user_message = f"""Context from documents:
+{context}
+
+User question: {query}
+
+Please provide a helpful answer based on the context above."""
+    
+    # Stream response from LLM
+    async def generate():
+        full_response = ""
+        async for chunk in llm_client.stream_chat(
+            messages=[{"role": "user", "content": user_message}],
+            system_prompt=system_prompt
+        ):
+            full_response += chunk
+            yield chunk
+        
+        # Note: In a real implementation, you might want to store the conversation
+        # For now, we just stream the response
+    
+    return StreamingResponse(
+        generate(),
+        media_type="text/plain"
+    )
+
+
+@app.post("/chat/stream")
+async def chat_stream(message: ChatMessage):
+    """Chat endpoint with streaming response and sources."""
+    query = message.message
+    
+    if not query:
+        raise HTTPException(status_code=400, detail="Message cannot be empty")
+    
+    # Retrieve relevant chunks
+    try:
+        retrieved_chunks = await retriever.retrieve(query, top_k=20, rerank_top_n=5)
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Retrieval error: {str(e)}")
+    
+    # Build context from retrieved chunks
+    context_parts = []
+    sources = []
+    
+    for chunk in retrieved_chunks:
+        page_info = f"pages {chunk['page_start']}-{chunk['page_end']}"
+        context_parts.append(f"[From {chunk['filename']}, {page_info}]: {chunk['text']}")
+        sources.append({
+            "filename": chunk["filename"],
+            "page_start": chunk["page_start"],
+            "page_end": chunk["page_end"]
+        })
+    
+    context = "\n\n".join(context_parts) if context_parts else "No relevant documents found."
+    
+    # Build system prompt
+    system_prompt = """You are a helpful assistant that answers questions based on the provided document context.
+Use the information from the documents to answer the user's question. If the information is not in the provided context, say so.
+When referencing information, mention which document and pages it came from."""
+    
+    # Build user message with context
+    user_message = f"""Context from documents:
+{context}
+
+User question: {query}
+
+Please provide a helpful answer based on the context above."""
+    
+    # Stream response from LLM
+    async def generate():
+        # Send sources as JSON first (in a simple format)
+        import json
+        sources_json = json.dumps({"sources": sources}) + "\n"
+        yield sources_json
+        
+        # Then stream the response
+        async for chunk in llm_client.stream_chat(
+            messages=[{"role": "user", "content": user_message}],
+            system_prompt=system_prompt
+        ):
+            yield chunk
+    
+    return StreamingResponse(
+        generate(),
+        media_type="text/plain"
+    )
+
+
+if __name__ == "__main__":
+    import uvicorn
+    uvicorn.run(app, host="0.0.0.0", port=8000)

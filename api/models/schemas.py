@@ -1,0 +1,56 @@
+"""Pydantic schemas for API requests and responses."""
+
+from datetime import datetime
+from typing import List, Optional
+from uuid import UUID
+from pydantic import BaseModel, Field
+
+
+class DocumentCreate(BaseModel):
+    filename: str
+    file_path: str
+    file_size: Optional[int] = None
+
+
+class DocumentResponse(BaseModel):
+    id: UUID
+    filename: str
+    file_path: str
+    status: str
+    created_at: datetime
+    updated_at: datetime
+    file_size: Optional[int] = None
+    page_count: Optional[int] = None
+
+    class Config:
+        from_attributes = True
+
+
+class ChunkResponse(BaseModel):
+    id: UUID
+    document_id: UUID
+    chunk_index: int
+    page_start: int
+    page_end: int
+    text_preview: Optional[str] = None
+    text_length: Optional[int] = None
+    created_at: datetime
+
+    class Config:
+        from_attributes = True
+
+
+class ChatMessage(BaseModel):
+    message: str
+    conversation_id: Optional[str] = None
+
+
+class ChatResponse(BaseModel):
+    response: str
+    sources: List[dict] = Field(default_factory=list)
+    conversation_id: Optional[str] = None
+
+
+class HealthResponse(BaseModel):
+    status: str
+    services: dict

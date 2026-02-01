@@ -1,0 +1,153 @@
+services:
+  postgres:
+    image: postgres:15-alpine
+    container_name: veristack_postgres
+    environment:
+      POSTGRES_USER: veristack
+      POSTGRES_PASSWORD: veristack
+      POSTGRES_DB: veristack
+    volumes:
+      - metadata_data:/var/lib/postgresql/data
+      - ./api/init_db.sql:/docker-entrypoint-initdb.d/init_db.sql:ro
+    ports:
+      - "5432:5432"
+    healthcheck:
+      test: [ "CMD-SHELL", "pg_isready -U veristack" ]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    networks:
+      - veristack_network
+
+  qdrant:
+    image: qdrant/qdrant:v1.7.4
+    container_name: veristack_qdrant
+    volumes:
+      - vector_data:/qdrant/storage
+    ports:
+      - "6333:6333"
+      - "6334:6334"
+    healthcheck:
+      test: [ "CMD-SHELL", "timeout 1 bash -c '</dev/tcp/localhost/6333' || exit 1" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+    networks:
+      - veristack_network
+
+  ollama:
+    image: ollama/ollama:latest
+    container_name: veristack_ollama
+    volumes:
+      - ollama_models:/root/.ollama
+    ports:
+      - "11434:11434"
+    environment:
+      - OLLAMA_HOST=0.0.0.0
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:11434/api/tags" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - veristack_network
+
+  embed:
+    build:
+      context: ./embed
+      dockerfile: Dockerfile
+    container_name: veristack_embed
+    ports:
+      - "8080:8080"
+    environment:
+      - MODEL_NAME=${EMBED_MODEL_NAME:-BAAI/bge-small-en-v1.5}
+      - RERANK_MODEL_NAME=${RERANK_MODEL_NAME:-BAAI/bge-reranker-base}
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:8080/health" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - veristack_network
+
+  api:
+    build:
+      context: ./api
+      dockerfile: Dockerfile
+    container_name: veristack_api
+    ports:
+      - "8000:8000"
+    environment:
+      - DATABASE_URL=postgresql://veristack:veristack@postgres:5432/veristack
+      - QDRANT_URL=http://qdrant:6333
+      - EMBED_URL=http://embed:8080
+      - OLLAMA_URL=http://ollama:11434
+      - OLLAMA_MODEL=${OLLAMA_MODEL:-llama3.2:14b}
+      - PDF_STORAGE_PATH=/data/pdfs
+      - QDRANT_COLLECTION_NAME=${QDRANT_COLLECTION_NAME:-documents}
+    volumes:
+      - pdf_storage:/data/pdfs
+    depends_on:
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+      embed:
+        condition: service_healthy
+    healthcheck:
+      test: [ "CMD", "curl", "-f", "http://localhost:8000/health" ]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+    networks:
+      - veristack_network
+
+  worker:
+    build:
+      context: ./api
+      dockerfile: Dockerfile
+    container_name: veristack_worker
+    command: python -m ingestion.worker
+    environment:
+      - DATABASE_URL=postgresql://veristack:veristack@postgres:5432/veristack
+      - QDRANT_URL=http://qdrant:6333
+      - EMBED_URL=http://embed:8080
+      - PDF_STORAGE_PATH=/data/pdfs
+      - QDRANT_COLLECTION_NAME=${QDRANT_COLLECTION_NAME:-documents}
+    volumes:
+      - pdf_storage:/data/pdfs
+    depends_on:
+      postgres:
+        condition: service_healthy
+      qdrant:
+        condition: service_healthy
+      embed:
+        condition: service_healthy
+    networks:
+      - veristack_network
+
+  web:
+    build:
+      context: ./web
+      dockerfile: Dockerfile
+    container_name: veristack_web
+    ports:
+      - "8501:8501"
+    environment:
+      - API_URL=http://api:8000
+    depends_on:
+      - api
+    networks:
+      - veristack_network
+
+volumes:
+  pdf_storage:
+  vector_data:
+  metadata_data:
+  ollama_models:
+
+
+networks:
+  veristack_network:
+    driver: bridge
