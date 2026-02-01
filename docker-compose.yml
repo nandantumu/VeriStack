@@ -1,41 +1,44 @@
+# GPU services (ollama, embed, worker) require NVIDIA Container Toolkit: https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/
 services:
+  # PostgreSQL - Metadata Storage
   postgres:
-    image: postgres:15-alpine
+    image: postgres:16-alpine
     container_name: veristack_postgres
     environment:
-      POSTGRES_USER: veristack
-      POSTGRES_PASSWORD: veristack
-      POSTGRES_DB: veristack
+      - POSTGRES_USER=${POSTGRES_USER:-veristack}
+      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-veristack}
+      - POSTGRES_DB=${POSTGRES_DB:-veristack}
     volumes:
-      - metadata_data:/var/lib/postgresql/data
-      - ./api/init_db.sql:/docker-entrypoint-initdb.d/init_db.sql:ro
+      - postgres_data:/var/lib/postgresql/data
+      - ./api/init_db.sql:/docker-entrypoint-initdb.d/init.sql:ro
     ports:
       - "5432:5432"
     healthcheck:
-      test: [ "CMD-SHELL", "pg_isready -U veristack" ]
+      test: ["CMD-SHELL", "pg_isready -U veristack"]
       interval: 5s
       timeout: 5s
       retries: 5
     networks:
-      - veristack_network
+      - veristack
 
+  # Qdrant - Vector Database
   qdrant:
     image: qdrant/qdrant:v1.7.4
     container_name: veristack_qdrant
     volumes:
-      - vector_data:/qdrant/storage
+      - qdrant_data:/qdrant/storage
     ports:
       - "6333:6333"
-      - "6334:6334"
     healthcheck:
-      test: [ "CMD-SHELL", "timeout 1 bash -c '</dev/tcp/localhost/6333' || exit 1" ]
-      interval: 10s
+      test: ["CMD-SHELL", "timeout 1 bash -c '</dev/tcp/localhost/6333' || exit 1"]
+      interval: 5s
       timeout: 5s
       retries: 5
-      start_period: 10s
+      start_period: 5s
     networks:
-      - veristack_network
+      - veristack
 
+  # Ollama - LLM Server
   ollama:
     image: ollama/ollama:latest
     container_name: veristack_ollama
@@ -43,16 +46,17 @@ services:
       - ollama_models:/root/.ollama
     ports:
       - "11434:11434"
-    environment:
-      - OLLAMA_HOST=0.0.0.0
-    healthcheck:
-      test: [ "CMD", "curl", "-f", "http://localhost:11434/api/tags" ]
-      interval: 10s
-      timeout: 5s
-      retries: 5
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
     networks:
-      - veristack_network
+      - veristack
 
+  # Embedding + Reranker Service
   embed:
     build:
       context: ./embed
@@ -61,16 +65,26 @@ services:
     ports:
       - "8080:8080"
     environment:
-      - MODEL_NAME=${EMBED_MODEL_NAME:-BAAI/bge-small-en-v1.5}
-      - RERANK_MODEL_NAME=${RERANK_MODEL_NAME:-BAAI/bge-reranker-base}
+      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-BAAI/bge-small-en-v1.5}
+      - RERANKER_MODEL=${RERANKER_MODEL:-BAAI/bge-reranker-base}
+      - NVIDIA_VISIBLE_DEVICES=all
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
     healthcheck:
-      test: [ "CMD", "curl", "-f", "http://localhost:8080/health" ]
-      interval: 10s
-      timeout: 5s
-      retries: 5
+      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      interval: 30s
+      timeout: 10s
+      start_period: 60s
+      retries: 3
     networks:
-      - veristack_network
+      - veristack
 
+  # Backend API
   api:
     build:
       context: ./api
@@ -79,13 +93,23 @@ services:
     ports:
       - "8000:8000"
     environment:
-      - DATABASE_URL=postgresql://veristack:veristack@postgres:5432/veristack
-      - QDRANT_URL=http://qdrant:6333
-      - EMBED_URL=http://embed:8080
-      - OLLAMA_URL=http://ollama:11434
-      - OLLAMA_MODEL=${OLLAMA_MODEL:-llama3.2:14b}
-      - PDF_STORAGE_PATH=/data/pdfs
-      - QDRANT_COLLECTION_NAME=${QDRANT_COLLECTION_NAME:-documents}
+      - DATABASE_URL=${DATABASE_URL:-postgresql://veristack:veristack@postgres:5432/veristack}
+      - QDRANT_HOST=${QDRANT_HOST:-qdrant}
+      - QDRANT_PORT=${QDRANT_PORT:-6333}
+      - QDRANT_COLLECTION=${QDRANT_COLLECTION:-documents}
+      - EMBED_SERVICE_URL=${EMBED_SERVICE_URL:-http://embed:8080}
+      - LLM_SERVICE_URL=${LLM_SERVICE_URL:-http://ollama:11434}
+      - LLM_MODEL=${LLM_MODEL:-qwen2.5:14b}
+      - LLM_TEMPERATURE=${LLM_TEMPERATURE:-0.7}
+      - LLM_CONTEXT_LENGTH=${LLM_CONTEXT_LENGTH:-8192}
+      - PDF_STORAGE_PATH=${PDF_STORAGE_PATH:-/data/pdfs}
+      - MAX_UPLOAD_SIZE_MB=${MAX_UPLOAD_SIZE_MB:-100}
+      - CHUNK_SIZE_TOKENS=${CHUNK_SIZE_TOKENS:-512}
+      - CHUNK_OVERLAP_TOKENS=${CHUNK_OVERLAP_TOKENS:-50}
+      - RETRIEVAL_TOP_K=${RETRIEVAL_TOP_K:-20}
+      - RERANK_TOP_N=${RERANK_TOP_N:-5}
+      - EMBEDDING_DIMENSION=${EMBEDDING_DIMENSION:-384}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
     volumes:
       - pdf_storage:/data/pdfs
     depends_on:
@@ -96,13 +120,15 @@ services:
       embed:
         condition: service_healthy
     healthcheck:
-      test: [ "CMD", "curl", "-f", "http://localhost:8000/health" ]
-      interval: 10s
-      timeout: 5s
-      retries: 5
+      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      interval: 30s
+      timeout: 10s
+      start_period: 5s
+      retries: 3
     networks:
-      - veristack_network
+      - veristack
 
+  # Ingestion Worker
   worker:
     build:
       context: ./api
@@ -110,11 +136,26 @@ services:
     container_name: veristack_worker
     command: python -m ingestion.worker
     environment:
-      - DATABASE_URL=postgresql://veristack:veristack@postgres:5432/veristack
-      - QDRANT_URL=http://qdrant:6333
-      - EMBED_URL=http://embed:8080
-      - PDF_STORAGE_PATH=/data/pdfs
-      - QDRANT_COLLECTION_NAME=${QDRANT_COLLECTION_NAME:-documents}
+      - DATABASE_URL=${DATABASE_URL:-postgresql://veristack:veristack@postgres:5432/veristack}
+      - QDRANT_HOST=${QDRANT_HOST:-qdrant}
+      - QDRANT_PORT=${QDRANT_PORT:-6333}
+      - QDRANT_COLLECTION=${QDRANT_COLLECTION:-documents}
+      - EMBED_SERVICE_URL=${EMBED_SERVICE_URL:-http://embed:8080}
+      - PDF_STORAGE_PATH=${PDF_STORAGE_PATH:-/data/pdfs}
+      - CHUNK_SIZE_TOKENS=${CHUNK_SIZE_TOKENS:-512}
+      - CHUNK_OVERLAP_TOKENS=${CHUNK_OVERLAP_TOKENS:-50}
+      - WORKER_POLL_INTERVAL=${WORKER_POLL_INTERVAL:-5}
+      - WORKER_MAX_RETRIES=${WORKER_MAX_RETRIES:-3}
+      - EMBEDDING_DIMENSION=${EMBEDDING_DIMENSION:-384}
+      - LOG_LEVEL=${LOG_LEVEL:-INFO}
+      - NVIDIA_VISIBLE_DEVICES=all
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
     volumes:
       - pdf_storage:/data/pdfs
     depends_on:
@@ -125,8 +166,9 @@ services:
       embed:
         condition: service_healthy
     networks:
-      - veristack_network
+      - veristack
 
+  # Streamlit Web UI
   web:
     build:
       context: ./web
@@ -135,19 +177,29 @@ services:
     ports:
       - "8501:8501"
     environment:
-      - API_URL=http://api:8000
+      - API_URL=${API_URL:-http://api:8000}
     depends_on:
-      - api
+      api:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:8501/_stcore/health"]
+      interval: 30s
+      timeout: 10s
+      start_period: 5s
+      retries: 3
     networks:
-      - veristack_network
+      - veristack
 
 volumes:
   pdf_storage:
-  vector_data:
-  metadata_data:
+    driver: local
+  postgres_data:
+    driver: local
+  qdrant_data:
+    driver: local
   ollama_models:
-
+    driver: local
 
 networks:
-  veristack_network:
+  veristack:
     driver: bridge
