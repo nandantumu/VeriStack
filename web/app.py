@@ -161,7 +161,14 @@ for message in st.session_state.messages:
         # Show thinking if available
         if message.get("thinking"):
             with st.expander("🧠 Model Thinking", expanded=False):
-                st.text(message["thinking"])
+                st.text_area(
+                    "Thinking process",
+                    value=message["thinking"],
+                    height=200,
+                    disabled=True,
+                    label_visibility="collapsed",
+                    key=f"thinking_{id(message)}"
+                )
         
         # Show sources if available
         if message.get("sources"):
@@ -184,14 +191,26 @@ if prompt := st.chat_input("Ask a question about your documents..."):
         sources = None
         thinking_text = ""
         
+        # Use message count to create unique keys
+        message_key = f"msg_{len(st.session_state.messages)}"
+        thinking_update_counter = 0
+        
         try:
             for chunk_type, chunk_content in chat_stream(prompt):
                 if chunk_type == "thinking":
                     thinking_text += chunk_content
+                    thinking_update_counter += 1
                     # Update thinking display
                     with thinking_placeholder.container():
                         with st.expander("🧠 Model Thinking", expanded=True):
-                            st.text(thinking_text + "▌")
+                            st.text_area(
+                                "Thinking process",
+                                value=thinking_text + "▌",
+                                height=200,
+                                disabled=True,
+                                label_visibility="collapsed",
+                                key=f"{message_key}_thinking_{thinking_update_counter}"
+                            )
                 elif chunk_type == "response" and chunk_content:
                     full_response += chunk_content
                     message_placeholder.markdown(full_response + "▌")
@@ -208,7 +227,14 @@ if prompt := st.chat_input("Ask a question about your documents..."):
             if thinking_text:
                 with thinking_placeholder.container():
                     with st.expander("🧠 Model Thinking", expanded=False):
-                        st.text(thinking_text)
+                        st.text_area(
+                            "Thinking process",
+                            value=thinking_text,
+                            height=200,
+                            disabled=True,
+                            label_visibility="collapsed",
+                            key=f"{message_key}_thinking_final"
+                        )
             
             # Show sources if available
             if sources and isinstance(sources, dict) and "sources" in sources:
