@@ -118,20 +118,8 @@ class PDFExtractor:
             }]
             page_count = 1
 
-        # Append enriched content to full text for searchability
-        enriched_parts = []
-        for cb in code_blocks:
-            lang = cb.get("language", "unknown")
-            code = cb.get("code", "")
-            enriched_parts.append(f"\n[CODE:{lang}]\n{code}\n[/CODE]\n")
-        for f in formulas:
-            enriched_parts.append(f"\n[FORMULA: {f.get('latex', '')}]\n")
-        for p in pictures:
-            cls_ = p.get("classification", "unknown")
-            desc = p.get("description", "")
-            enriched_parts.append(f"[PICTURE: {cls_}" + (f" - {desc}" if desc else "") + "]\n")
-        if enriched_parts:
-            full_text += "\n\n" + "".join(enriched_parts)
+        # full_text from export_to_markdown() already includes code, formulas, and
+        # pictures inline in document order (body tree). Do not append them again.
 
         return {
             "text": full_text,

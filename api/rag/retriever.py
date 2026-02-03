@@ -63,13 +63,14 @@ class RAGRetriever:
         # Embed query
         query_vector = await self._embed_query(query)
         
-        # Search in Qdrant
+        # Search in Qdrant (query_points is the correct API in qdrant-client 1.7+)
         try:
-            search_results = self.qdrant.search(
+            response = self.qdrant.query_points(
                 collection_name=self.collection_name,
-                query_vector=query_vector,
+                query=query_vector,
                 limit=top_k
             )
+            search_results = response.points
         except Exception as e:
             # Handle case where collection doesn't exist or other Qdrant errors
             error_msg = str(e)

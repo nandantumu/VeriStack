@@ -17,25 +17,17 @@ from models.database import Base, Document, Chunk, IngestionJob
 
 @pytest.fixture
 def mock_qdrant_client():
-    """Mock Qdrant client for testing."""
-    mock_client = Mock(spec=QdrantClient)
-    
+    """Mock Qdrant client for testing (MagicMock so all used methods exist)."""
+    mock_client = MagicMock()
     # Mock collections
     mock_collection = Mock()
     mock_collection.name = "documents"
     mock_collections_response = Mock()
     mock_collections_response.collections = [mock_collection]
     mock_client.get_collections.return_value = mock_collections_response
-    
-    # Mock create_collection
     mock_client.create_collection.return_value = None
-    
-    # Mock search
-    mock_client.search.return_value = []
-    
-    # Mock upsert
+    mock_client.query_points.return_value = Mock(points=[])
     mock_client.upsert.return_value = None
-    
     return mock_client
 
 

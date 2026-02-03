@@ -3,7 +3,7 @@
 from datetime import datetime
 from uuid import UUID, uuid4
 from sqlalchemy import Column, String, Integer, BigInteger, Text, ForeignKey, DateTime, func, UniqueConstraint
-from sqlalchemy.types import TypeDecorator, CHAR
+from sqlalchemy.types import TypeDecorator, CHAR, JSON
 from sqlalchemy.dialects.postgresql import UUID as PGUUID, JSONB
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import relationship
@@ -37,6 +37,18 @@ class GUID(TypeDecorator):
         return UUID(value) if len(value) == 32 else UUID(hex=value)
 
 
+class JSONBCompat(TypeDecorator):
+    """JSON column: JSONB on PostgreSQL, JSON on SQLite (for tests)."""
+
+    impl = JSON
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect):
+        if dialect.name == "postgresql":
+            return dialect.type_descriptor(JSONB())
+        return dialect.type_descriptor(JSON())
+
+
 Base = declarative_base()
 
 
@@ -52,11 +64,11 @@ class Document(Base):
     file_size = Column(BigInteger)
     page_count = Column(Integer)
     title = Column(Text)
-    authors = Column(JSONB)
+    authors = Column(JSONBCompat)
     venue = Column(String(255))
     publication_month = Column(Integer)
     publication_year = Column(Integer)
-    tags = Column(JSONB, default=[])
+    tags = Column(JSONBCompat, default=[])
 
     chunks = relationship("Chunk", back_populates="document", cascade="all, delete-orphan")
     jobs = relationship("IngestionJob", back_populates="document", cascade="all, delete-orphan")
@@ -72,7 +84,7 @@ class Chunk(Base):
     page_end = Column(Integer, nullable=False)
     text_preview = Column(Text)
     text_length = Column(Integer)
-    enriched_metadata = Column(JSONB)  # Store enriched content metadata (code, formulas, pictures)
+    enriched_metadata = Column(JSONBCompat)  # Store enriched content metadata (code, formulas, pictures)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     document = relationship("Document", back_populates="chunks")

@@ -518,8 +518,8 @@ Please provide a helpful answer based on the context above."""
     
     # Stream response from LLM
     async def generate():
-        # Send sources as JSON first (in a simple format)
         import json
+        # Send sources as JSON first (in a simple format)
         sources_json = json.dumps({"sources": sources}) + "\n"
         yield sources_json
         
