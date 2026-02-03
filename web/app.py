@@ -43,7 +43,7 @@ def upload_pdf(file) -> Dict:
         return response.json()
     except Exception as e:
         st.error(f"Upload failed: {str(e)}")
-        return None
+        return {}
 
 
 def get_documents() -> List[Dict]:
@@ -58,7 +58,7 @@ def get_documents() -> List[Dict]:
 
 
 def chat_stream(query: str):
-    """Stream chat response."""
+    """Stream chat response. Yields tuples of (type, content) where type is 'thinking', 'response', or 'sources'."""
     try:
         response = requests.post(
             f"{API_URL}/chat/stream",
@@ -69,26 +69,35 @@ def chat_stream(query: str):
         response.raise_for_status()
         
         sources = None
-        full_response = ""
         
         for line in response.iter_lines():
             if line:
                 line_str = line.decode('utf-8')
-                # Check if this is sources JSON
-                if line_str.startswith('{"sources"'):
-                    import json
+                import json
+                
+                # Check if this is JSON (sources or thinking)
+                if line_str.startswith('{'):
                     try:
-                        sources = json.loads(line_str)
+                        data = json.loads(line_str)
+                        if "sources" in data:
+                            sources = data
+                            yield ("sources", data)
+                        elif data.get("type") == "thinking":
+                            yield ("thinking", data.get("content", ""))
                     except:
-                        pass
+                        # Not valid JSON, treat as regular response
+                        yield ("response", line_str)
                 else:
-                    full_response += line_str
-                    yield line_str
+                    # Regular response content
+                    yield ("response", line_str)
         
-        return full_response, sources
+        # Return sources at the end if we haven't yielded them yet
+        if sources:
+            yield ("sources", sources)
+            
     except Exception as e:
         st.error(f"Chat failed: {str(e)}")
-        return None, None
+        yield ("error", str(e))
 
 
 # Sidebar for uploads and document list
@@ -149,6 +158,11 @@ for message in st.session_state.messages:
     with st.chat_message(message["role"]):
         st.markdown(message["content"])
         
+        # Show thinking if available
+        if message.get("thinking"):
+            with st.expander("🧠 Model Thinking", expanded=False):
+                st.text(message["thinking"])
+        
         # Show sources if available
         if message.get("sources"):
             with st.expander("📎 Sources"):
@@ -165,20 +179,39 @@ if prompt := st.chat_input("Ask a question about your documents..."):
     # Generate and stream response
     with st.chat_message("assistant"):
         message_placeholder = st.empty()
+        thinking_placeholder = st.empty()
         full_response = ""
         sources = None
+        thinking_text = ""
         
         try:
-            for chunk in chat_stream(prompt):
-                if chunk:
-                    full_response += chunk
+            for chunk_type, chunk_content in chat_stream(prompt):
+                if chunk_type == "thinking":
+                    thinking_text += chunk_content
+                    # Update thinking display
+                    with thinking_placeholder.container():
+                        with st.expander("🧠 Model Thinking", expanded=True):
+                            st.text(thinking_text + "▌")
+                elif chunk_type == "response" and chunk_content:
+                    full_response += chunk_content
                     message_placeholder.markdown(full_response + "▌")
+                elif chunk_type == "sources":
+                    sources = chunk_content
+                elif chunk_type == "error":
+                    st.error(f"Error: {chunk_content}")
+                    break
             
+            # Final update without cursor
             message_placeholder.markdown(full_response)
             
-            # Try to get sources from the last response
-            # (In a real implementation, you'd parse the sources from the stream)
-            if sources:
+            # Final thinking display
+            if thinking_text:
+                with thinking_placeholder.container():
+                    with st.expander("🧠 Model Thinking", expanded=False):
+                        st.text(thinking_text)
+            
+            # Show sources if available
+            if sources and isinstance(sources, dict) and "sources" in sources:
                 with st.expander("📎 Sources"):
                     for source in sources.get("sources", []):
                         st.text(f"{source['filename']} (pages {source['page_start']}-{source['page_end']})")
@@ -187,10 +220,15 @@ if prompt := st.chat_input("Ask a question about your documents..."):
             st.error(f"Error: {str(e)}")
     
     # Add assistant response to history
+    sources_list = []
+    if sources and isinstance(sources, dict) and "sources" in sources:
+        sources_list = sources.get("sources", [])
+    
     st.session_state.messages.append({
         "role": "assistant",
         "content": full_response,
-        "sources": sources.get("sources", []) if sources else []
+        "sources": sources_list,
+        "thinking": thinking_text if thinking_text else None
     })
 
 # Footer

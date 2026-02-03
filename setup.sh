@@ -31,7 +31,8 @@ echo "Which LLM model would you like to use?"
 echo "  1) qwen3:14b (default, requires 16GB+ RAM)"
 echo "  2) llama3.2:3b (good for CPU or limited RAM)"
 echo "  3) mistral:7b (alternative 7B model)"
-echo "  4) Custom (enter model name)"
+echo "  4) qwen3-vl:30b (thinking model with high context, requires 32GB+ RAM)"
+echo "  5) Custom (enter model name)"
 read -p "Choice [1-4] (default: 1): " model_choice
 
 case $model_choice in
@@ -45,6 +46,9 @@ case $model_choice in
         MODEL="mistral:7b"
         ;;
     4)
+        MODEL="qwen3-vl:30b"
+        ;;
+    5)
         read -p "Enter model name (e.g., qwen3:14b): " MODEL
         ;;
     *)

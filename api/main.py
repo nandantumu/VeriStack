@@ -292,12 +292,18 @@ Please provide a helpful answer based on the context above."""
         sources_json = json.dumps({"sources": sources}) + "\n"
         yield sources_json
         
-        # Then stream the response
-        async for chunk in llm_client.stream_chat(
+        # Stream the response and thinking
+        async for content_type, content in llm_client.stream_chat(
             messages=[{"role": "user", "content": user_message}],
             system_prompt=system_prompt
         ):
-            yield chunk
+            if content_type == "thinking":
+                # Send thinking as JSON
+                thinking_json = json.dumps({"type": "thinking", "content": content}) + "\n"
+                yield thinking_json
+            elif content_type == "response":
+                # Send response content
+                yield content
     
     return StreamingResponse(
         generate(),
