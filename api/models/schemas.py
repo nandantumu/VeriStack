@@ -1,7 +1,7 @@
 """Pydantic schemas for API requests and responses."""
 
 from datetime import datetime
-from typing import List, Optional
+from typing import List, Optional, Dict, Any
 from uuid import UUID
 from pydantic import BaseModel, Field
 
@@ -21,9 +21,27 @@ class DocumentResponse(BaseModel):
     updated_at: datetime
     file_size: Optional[int] = None
     page_count: Optional[int] = None
+    title: Optional[str] = None
+    authors: Optional[List[str]] = None
+    venue: Optional[str] = None
+    publication_month: Optional[int] = None
+    publication_year: Optional[int] = None
+    tags: List[str] = Field(default_factory=list)
 
     class Config:
         from_attributes = True
+
+
+class DocumentUpdate(BaseModel):
+    title: Optional[str] = None
+    authors: Optional[List[str]] = None
+    venue: Optional[str] = None
+    publication_month: Optional[int] = None
+    publication_year: Optional[int] = None
+
+
+class TagUpdate(BaseModel):
+    tags: List[str]
 
 
 class ChunkResponse(BaseModel):

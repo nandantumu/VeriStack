@@ -9,7 +9,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from qdrant_client import QdrantClient
 from qdrant_client.models import Distance, VectorParams
-from typing import List
+from typing import List, Optional
 
 from models.db_session import get_db
 from models.database import Document, IngestionJob
@@ -17,7 +17,9 @@ from models.schemas import (
     DocumentResponse,
     ChatMessage,
     ChatResponse,
-    HealthResponse
+    HealthResponse,
+    DocumentUpdate,
+    TagUpdate
 )
 from rag.retriever import RAGRetriever
 from rag.llm_client import OllamaClient
@@ -77,6 +79,58 @@ def ensure_collection_exists():
 
 # Ensure collection exists on startup
 ensure_collection_exists()
+
+
+def update_qdrant_payload_for_document(document_id: uuid.UUID, document: Document, db: Session):
+    """Update Qdrant payload for all chunks of a document when metadata changes."""
+    try:
+        # Get all chunks for this document
+        from models.database import Chunk
+        chunks = db.query(Chunk).filter(Chunk.document_id == document_id).all()
+        
+        if not chunks:
+            return
+        
+        # Build updated payload
+        updated_payload = {}
+        if document.title:
+            updated_payload["title"] = document.title
+        if document.authors:
+            updated_payload["authors"] = document.authors
+        if document.venue:
+            updated_payload["venue"] = document.venue
+        if document.publication_month:
+            updated_payload["publication_month"] = document.publication_month
+        if document.publication_year:
+            updated_payload["publication_year"] = document.publication_year
+        if document.tags:
+            updated_payload["tags"] = document.tags
+        
+        # Update filename if changed
+        updated_payload["filename"] = document.filename
+        
+        # Update all points in Qdrant
+        for chunk in chunks:
+            # Get existing point to preserve other payload fields
+            try:
+                point = qdrant_client.retrieve(
+                    collection_name=COLLECTION_NAME,
+                    ids=[str(chunk.id)]
+                )
+                if point:
+                    existing_payload = point[0].payload or {}
+                    # Merge with updated payload
+                    existing_payload.update(updated_payload)
+                    # Update the point
+                    qdrant_client.set_payload(
+                        collection_name=COLLECTION_NAME,
+                        payload=existing_payload,
+                        points=[str(chunk.id)]
+                    )
+            except Exception as e:
+                print(f"Warning: Could not update Qdrant point {chunk.id}: {e}")
+    except Exception as e:
+        print(f"Warning: Could not update Qdrant payloads: {e}")
 
 
 @app.get("/health", response_model=HealthResponse)
@@ -178,10 +232,144 @@ async def upload_file(
 
 
 @app.get("/documents", response_model=List[DocumentResponse])
-async def list_documents(db: Session = Depends(get_db)):
-    """List all documents."""
-    documents = db.query(Document).order_by(Document.created_at.desc()).all()
+async def list_documents(
+    db: Session = Depends(get_db),
+    tag: Optional[str] = None,
+    venue: Optional[str] = None,
+    year: Optional[int] = None,
+    search: Optional[str] = None
+):
+    """List all documents with optional filtering."""
+    query = db.query(Document)
+    
+    # Apply filters
+    if tag:
+        query = query.filter(Document.tags.contains([tag]))
+    if venue:
+        query = query.filter(Document.venue == venue)
+    if year:
+        query = query.filter(Document.publication_year == year)
+    if search:
+        # Search in title, filename, or authors
+        search_term = f"%{search}%"
+        query = query.filter(
+            (Document.title.ilike(search_term)) |
+            (Document.filename.ilike(search_term)) |
+            (Document.venue.ilike(search_term))
+        )
+    
+    documents = query.order_by(Document.created_at.desc()).all()
     return [DocumentResponse.from_orm(doc) for doc in documents]
+
+
+@app.get("/documents/{document_id}", response_model=DocumentResponse)
+async def get_document(document_id: uuid.UUID, db: Session = Depends(get_db)):
+    """Get a specific document by ID."""
+    document = db.query(Document).filter(Document.id == document_id).first()
+    if not document:
+        raise HTTPException(status_code=404, detail="Document not found")
+    return DocumentResponse.from_orm(document)
+
+
+@app.put("/documents/{document_id}", response_model=DocumentResponse)
+async def update_document(
+    document_id: uuid.UUID,
+    update: DocumentUpdate,
+    db: Session = Depends(get_db)
+):
+    """Update document metadata."""
+    document = db.query(Document).filter(Document.id == document_id).first()
+    if not document:
+        raise HTTPException(status_code=404, detail="Document not found")
+    
+    # Update fields if provided
+    if update.title is not None:
+        document.title = update.title
+    if update.authors is not None:
+        document.authors = update.authors
+    if update.venue is not None:
+        document.venue = update.venue
+    if update.publication_month is not None:
+        document.publication_month = update.publication_month
+    if update.publication_year is not None:
+        document.publication_year = update.publication_year
+    
+    db.commit()
+    db.refresh(document)
+    
+    # Update Qdrant payloads
+    update_qdrant_payload_for_document(document_id, document, db)
+    
+    return DocumentResponse.from_orm(document)
+
+
+@app.put("/documents/{document_id}/tags", response_model=DocumentResponse)
+async def update_document_tags(
+    document_id: uuid.UUID,
+    tag_update: TagUpdate,
+    db: Session = Depends(get_db)
+):
+    """Update document tags."""
+    document = db.query(Document).filter(Document.id == document_id).first()
+    if not document:
+        raise HTTPException(status_code=404, detail="Document not found")
+    
+    document.tags = tag_update.tags
+    db.commit()
+    db.refresh(document)
+    
+    # Update Qdrant payloads
+    update_qdrant_payload_for_document(document_id, document, db)
+    
+    return DocumentResponse.from_orm(document)
+
+
+@app.post("/documents/{document_id}/tags/add", response_model=DocumentResponse)
+async def add_document_tags(
+    document_id: uuid.UUID,
+    tag_update: TagUpdate,
+    db: Session = Depends(get_db)
+):
+    """Add tags to a document (merges with existing tags)."""
+    document = db.query(Document).filter(Document.id == document_id).first()
+    if not document:
+        raise HTTPException(status_code=404, detail="Document not found")
+    
+    current_tags = document.tags or []
+    # Merge tags, removing duplicates
+    new_tags = list(set(current_tags + tag_update.tags))
+    document.tags = new_tags
+    db.commit()
+    db.refresh(document)
+    
+    # Update Qdrant payloads
+    update_qdrant_payload_for_document(document_id, document, db)
+    
+    return DocumentResponse.from_orm(document)
+
+
+@app.delete("/documents/{document_id}/tags/remove", response_model=DocumentResponse)
+async def remove_document_tags(
+    document_id: uuid.UUID,
+    tag_update: TagUpdate,
+    db: Session = Depends(get_db)
+):
+    """Remove tags from a document."""
+    document = db.query(Document).filter(Document.id == document_id).first()
+    if not document:
+        raise HTTPException(status_code=404, detail="Document not found")
+    
+    current_tags = document.tags or []
+    # Remove specified tags
+    new_tags = [tag for tag in current_tags if tag not in tag_update.tags]
+    document.tags = new_tags
+    db.commit()
+    db.refresh(document)
+    
+    # Update Qdrant payloads
+    update_qdrant_payload_for_document(document_id, document, db)
+    
+    return DocumentResponse.from_orm(document)
 
 
 @app.post("/chat")

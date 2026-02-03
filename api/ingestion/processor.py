@@ -158,18 +158,34 @@ class IngestionProcessor:
             # Store vectors in Qdrant
             points = []
             for i, (chunk, embedding, chunk_uuid) in enumerate(zip(chunks, embeddings, chunk_uuids)):
+                payload = {
+                    "document_id": str(document_id),
+                    "chunk_index": chunk["chunk_index"],
+                    "page_start": chunk["page_start"],
+                    "page_end": chunk["page_end"],
+                    "text": chunk["text"],
+                    "filename": document.filename
+                }
+                
+                # Add document metadata to payload if available
+                if document.title:
+                    payload["title"] = document.title
+                if document.authors:
+                    payload["authors"] = document.authors
+                if document.venue:
+                    payload["venue"] = document.venue
+                if document.publication_month:
+                    payload["publication_month"] = document.publication_month
+                if document.publication_year:
+                    payload["publication_year"] = document.publication_year
+                if document.tags:
+                    payload["tags"] = document.tags
+                
                 points.append(
                     PointStruct(
                         id=str(chunk_uuid),
                         vector=embedding,
-                        payload={
-                            "document_id": str(document_id),
-                            "chunk_index": chunk["chunk_index"],
-                            "page_start": chunk["page_start"],
-                            "page_end": chunk["page_end"],
-                            "text": chunk["text"],
-                            "filename": document.filename
-                        }
+                        payload=payload
                     )
                 )
             

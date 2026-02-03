@@ -4,7 +4,7 @@ from datetime import datetime
 from uuid import UUID, uuid4
 from sqlalchemy import Column, String, Integer, BigInteger, Text, ForeignKey, DateTime, func, UniqueConstraint
 from sqlalchemy.types import TypeDecorator, CHAR
-from sqlalchemy.dialects.postgresql import UUID as PGUUID
+from sqlalchemy.dialects.postgresql import UUID as PGUUID, JSONB
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import relationship
 
@@ -51,6 +51,12 @@ class Document(Base):
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
     file_size = Column(BigInteger)
     page_count = Column(Integer)
+    title = Column(Text)
+    authors = Column(JSONB)
+    venue = Column(String(255))
+    publication_month = Column(Integer)
+    publication_year = Column(Integer)
+    tags = Column(JSONB, default=[])
 
     chunks = relationship("Chunk", back_populates="document", cascade="all, delete-orphan")
     jobs = relationship("IngestionJob", back_populates="document", cascade="all, delete-orphan")

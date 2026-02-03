@@ -9,7 +9,13 @@ CREATE TABLE IF NOT EXISTS documents (
     created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
     file_size BIGINT,
-    page_count INTEGER
+    page_count INTEGER,
+    title TEXT,
+    authors JSONB,
+    venue VARCHAR(255),
+    publication_month INTEGER,
+    publication_year INTEGER,
+    tags JSONB DEFAULT '[]'::jsonb
 );
 
 -- Chunks table
@@ -41,6 +47,9 @@ CREATE INDEX IF NOT EXISTS idx_documents_status ON documents(status);
 CREATE INDEX IF NOT EXISTS idx_chunks_document_id ON chunks(document_id);
 CREATE INDEX IF NOT EXISTS idx_ingestion_jobs_status ON ingestion_jobs(status);
 CREATE INDEX IF NOT EXISTS idx_ingestion_jobs_document_id ON ingestion_jobs(document_id);
+CREATE INDEX IF NOT EXISTS idx_documents_tags ON documents USING GIN(tags);
+CREATE INDEX IF NOT EXISTS idx_documents_venue ON documents(venue);
+CREATE INDEX IF NOT EXISTS idx_documents_year ON documents(publication_year);
 
 -- Function to update updated_at timestamp
 CREATE OR REPLACE FUNCTION update_updated_at_column()
