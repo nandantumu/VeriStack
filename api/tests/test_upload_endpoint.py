@@ -42,29 +42,28 @@ class TestUploadEndpoint:
             files = {"file": ("test.pdf", file_content, "application/pdf")}
             
             response = client.post("/upload", files=files)
-                
-                assert response.status_code == 200
-                data = response.json()
-                assert data["filename"] == "test.pdf"
-                assert data["status"] == "pending"
-                assert "id" in data
-                
-                # Verify document created in database
-                doc = mock_db_session.query(Document).filter(
-                    Document.filename == "test.pdf"
-                ).first()
-                assert doc is not None
-                assert doc.status == "pending"
-                
-                # Verify ingestion job created
-                job = mock_db_session.query(IngestionJob).filter(
-                    IngestionJob.document_id == doc.id
-                ).first()
-                assert job is not None
-                assert job.status == "pending"
-                
-                # Verify file saved
-                assert os.path.exists(os.path.join(temp_pdf_dir, doc.file_path))
+            assert response.status_code == 200
+            data = response.json()
+            assert data["filename"] == "test.pdf"
+            assert data["status"] == "pending"
+            assert "id" in data
+
+            # Verify document created in database
+            doc = mock_db_session.query(Document).filter(
+                Document.filename == "test.pdf"
+            ).first()
+            assert doc is not None
+            assert doc.status == "pending"
+
+            # Verify ingestion job created
+            job = mock_db_session.query(IngestionJob).filter(
+                IngestionJob.document_id == doc.id
+            ).first()
+            assert job is not None
+            assert job.status == "pending"
+
+            # Verify file saved
+            assert os.path.exists(os.path.join(temp_pdf_dir, doc.file_path))
     
     def test_upload_non_pdf(self, client, mock_db_session):
         """Test rejection of non-PDF files."""
@@ -72,9 +71,8 @@ class TestUploadEndpoint:
         files = {"file": ("test.txt", file_content, "text/plain")}
         
         response = client.post("/upload", files=files)
-            
-            assert response.status_code == 400
-            assert "Only PDF files are supported" in response.json()["detail"]
+        assert response.status_code == 400
+        assert "Only PDF files are supported" in response.json()["detail"]
     
     def test_upload_jpg_file(self, client, mock_db_session):
         """Test rejection of image files."""
@@ -82,17 +80,15 @@ class TestUploadEndpoint:
         files = {"file": ("test.jpg", file_content, "image/jpeg")}
         
         response = client.post("/upload", files=files)
-            
-            assert response.status_code == 400
+        assert response.status_code == 400
     
-    def test_upload_file_save_error(self, client, mock_db_session, sample_pdf_content):
+    def test_upload_file_save_error(self, client, mock_db_session, sample_pdf_content, temp_pdf_dir):
         """Test handling of file system errors."""
-        with patch('aiofiles.open', side_effect=OSError("Permission denied")):
-            file_content = io.BytesIO(sample_pdf_content)
-            files = {"file": ("test.pdf", file_content, "application/pdf")}
-            
-            response = client.post("/upload", files=files)
-                
+        with patch('main.PDF_STORAGE_PATH', temp_pdf_dir):
+            with patch('aiofiles.open', side_effect=OSError("Permission denied")):
+                file_content = io.BytesIO(sample_pdf_content)
+                files = {"file": ("test.pdf", file_content, "application/pdf")}
+                response = client.post("/upload", files=files)
                 # Should return 500 or handle error appropriately
                 assert response.status_code in [500, 422]
     
@@ -103,9 +99,8 @@ class TestUploadEndpoint:
             files = {"file": ("empty.pdf", file_content, "application/pdf")}
             
             response = client.post("/upload", files=files)
-                
-                # Should still accept empty PDF (validation happens during processing)
-                assert response.status_code == 200
+            # Should still accept empty PDF (validation happens during processing)
+            assert response.status_code == 200
     
     def test_upload_large_filename(self, client, mock_db_session, sample_pdf_content, temp_pdf_dir):
         """Test handling of very long filenames."""
@@ -115,10 +110,9 @@ class TestUploadEndpoint:
             files = {"file": (long_filename, file_content, "application/pdf")}
             
             response = client.post("/upload", files=files)
-                
-                # Should handle long filenames (may truncate or error)
-                # Database has VARCHAR(255) limit
-                assert response.status_code in [200, 400, 422]
+            # Should handle long filenames (may truncate or error)
+            # Database has VARCHAR(255) limit
+            assert response.status_code in [200, 400, 422]
     
     def test_upload_creates_unique_file_path(self, client, mock_db_session, sample_pdf_content, temp_pdf_dir):
         """Test that each upload creates a unique file path."""

@@ -3,9 +3,39 @@
 from datetime import datetime
 from uuid import UUID, uuid4
 from sqlalchemy import Column, String, Integer, BigInteger, Text, ForeignKey, DateTime, func, UniqueConstraint
+from sqlalchemy.types import TypeDecorator, CHAR
 from sqlalchemy.dialects.postgresql import UUID as PGUUID
 from sqlalchemy.ext.declarative import declarative_base
 from sqlalchemy.orm import relationship
+
+
+class GUID(TypeDecorator):
+    """Platform-independent GUID type. Uses native UUID on PostgreSQL, CHAR(32) on SQLite."""
+
+    impl = CHAR
+    cache_ok = True
+
+    def load_dialect_impl(self, dialect):
+        if dialect.name == "postgresql":
+            return dialect.type_descriptor(PGUUID(as_uuid=True))
+        return dialect.type_descriptor(CHAR(32))
+
+    def process_bind_param(self, value, dialect):
+        if value is None:
+            return value
+        if dialect.name == "postgresql":
+            return value
+        if isinstance(value, UUID):
+            return value.hex
+        return str(value).replace("-", "")
+
+    def process_result_value(self, value, dialect):
+        if value is None:
+            return value
+        if isinstance(value, UUID):
+            return value
+        return UUID(value) if len(value) == 32 else UUID(hex=value)
+
 
 Base = declarative_base()
 
@@ -13,7 +43,7 @@ Base = declarative_base()
 class Document(Base):
     __tablename__ = "documents"
 
-    id = Column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
+    id = Column(GUID(), primary_key=True, default=uuid4)
     filename = Column(String(255), nullable=False)
     file_path = Column(String(512), nullable=False)
     status = Column(String(50), nullable=False, default="pending")
@@ -29,8 +59,8 @@ class Document(Base):
 class Chunk(Base):
     __tablename__ = "chunks"
 
-    id = Column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
-    document_id = Column(PGUUID(as_uuid=True), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False)
+    id = Column(GUID(), primary_key=True, default=uuid4)
+    document_id = Column(GUID(), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False)
     chunk_index = Column(Integer, nullable=False)
     page_start = Column(Integer, nullable=False)
     page_end = Column(Integer, nullable=False)
@@ -48,8 +78,8 @@ class Chunk(Base):
 class IngestionJob(Base):
     __tablename__ = "ingestion_jobs"
 
-    id = Column(PGUUID(as_uuid=True), primary_key=True, default=uuid4)
-    document_id = Column(PGUUID(as_uuid=True), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False)
+    id = Column(GUID(), primary_key=True, default=uuid4)
+    document_id = Column(GUID(), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False)
     status = Column(String(50), nullable=False, default="pending")
     error_message = Column(Text)
     created_at = Column(DateTime(timezone=True), server_default=func.now())

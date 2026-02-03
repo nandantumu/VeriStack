@@ -14,7 +14,8 @@ class TestPDFExtractor:
     def test_extract_valid_pdf(self, temp_pdf_dir):
         """Test extracting text from a valid PDF file."""
         pdf_path = os.path.join(temp_pdf_dir, "test.pdf")
-        
+        Path(pdf_path).touch()
+
         # Create a mock document with pages
         mock_page1 = Mock()
         mock_page1.export_to_text.return_value = "Page 1 content"
@@ -109,7 +110,8 @@ class TestPDFExtractor:
     def test_extract_page_structure(self, temp_pdf_dir):
         """Test page boundary detection and structure."""
         pdf_path = os.path.join(temp_pdf_dir, "multipage.pdf")
-        
+        Path(pdf_path).touch()
+
         # Create mock pages with specific text
         mock_pages = []
         texts = ["Page 1 text", "Page 2 text", "Page 3 text"]
@@ -152,7 +154,8 @@ class TestPDFExtractor:
     def test_extract_with_output_document(self, temp_pdf_dir):
         """Test extraction when output document is available."""
         pdf_path = os.path.join(temp_pdf_dir, "test.pdf")
-        
+        Path(pdf_path).touch()
+
         mock_output = Mock()
         mock_output.export_to_text.return_value = "Full document text"
         

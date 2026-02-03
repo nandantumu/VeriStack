@@ -134,7 +134,7 @@ services:
       context: ./api
       dockerfile: Dockerfile
     container_name: veristack_worker
-    command: python -m ingestion.worker
+    command: uv run python -m ingestion.worker
     environment:
       - DATABASE_URL=${DATABASE_URL:-postgresql://veristack:veristack@postgres:5432/veristack}
       - QDRANT_HOST=${QDRANT_HOST:-qdrant}

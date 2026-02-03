@@ -145,14 +145,17 @@ async def upload_file(
     
     # Ensure directory exists
     os.makedirs(PDF_STORAGE_PATH, exist_ok=True)
-    
+
     # Save file
-    async with aiofiles.open(full_path, 'wb') as f:
-        content = await file.read()
-        await f.write(content)
-    
+    try:
+        async with aiofiles.open(full_path, 'wb') as f:
+            content = await file.read()
+            await f.write(content)
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=f"Failed to save file: {e}")
+
     file_size = len(content)
-    
+
     # Create document record
     document = Document(
         filename=file.filename,

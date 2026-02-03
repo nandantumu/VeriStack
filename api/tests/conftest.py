@@ -58,11 +58,15 @@ def mock_embed_service():
 @pytest.fixture
 def in_memory_db():
     """Create an in-memory SQLite database for testing."""
-    # Create engine with SQLite
-    # Note: SQLite doesn't support PostgreSQL UUID natively, but SQLAlchemy handles conversion
-    engine = create_engine("sqlite:///:memory:", echo=False)
-    
-    # Create all tables
+    from sqlalchemy.pool import StaticPool
+    # StaticPool uses a single connection so tables created in the fixture are visible
+    # when the app runs in TestClient's thread (SQLite :memory: is per-connection).
+    engine = create_engine(
+        "sqlite:///:memory:",
+        connect_args={"check_same_thread": False},
+        poolclass=StaticPool,
+        echo=False,
+    )
     Base.metadata.create_all(engine)
     SessionLocal = sessionmaker(bind=engine)
     return SessionLocal

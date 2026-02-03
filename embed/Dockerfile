@@ -10,9 +10,12 @@ RUN apt-get update && apt-get install -y \
 # Install uv
 RUN pip install uv
 
-# Copy requirements and install Python dependencies using uv
-COPY requirements.txt .
-RUN uv pip install --system --no-cache -r requirements.txt
+# Copy project metadata and lockfile
+COPY pyproject.toml .
+COPY uv.lock ./
+
+# Install Python dependencies with uv (no dev deps, no install of this project)
+RUN uv sync --no-dev --no-install-project
 
 # Copy application code
 COPY . .
@@ -20,5 +23,5 @@ COPY . .
 # Expose port
 EXPOSE 8080
 
-# Run the server
-CMD ["uvicorn", "server:app", "--host", "0.0.0.0", "--port", "8080"]
+# Run via uv so the venv is used
+CMD ["uv", "run", "uvicorn", "server:app", "--host", "0.0.0.0", "--port", "8080"]

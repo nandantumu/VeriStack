@@ -64,11 +64,10 @@ class TestIngestionProcessor:
         # Verify create_collection was NOT called
         mock_qdrant_client.create_collection.assert_not_called()
     
-    @pytest.mark.asyncio
-    async def test_embed_texts_success(self, processor):
+    def test_embed_texts_success(self, processor):
         """Test successful embedding generation."""
         texts = ["text1", "text2", "text3"]
-        
+
         with patch('ingestion.processor.httpx.AsyncClient') as mock_client_class:
             mock_response = Mock()
             mock_response.status_code = 200
@@ -92,11 +91,10 @@ class TestIngestionProcessor:
             call_args = mock_client.post.call_args
             assert call_args.kwargs["json"]["texts"] == texts
     
-    @pytest.mark.asyncio
-    async def test_embed_texts_failure(self, processor):
+    def test_embed_texts_failure(self, processor):
         """Test embedding service error handling."""
         texts = ["text1"]
-        
+
         with patch('ingestion.processor.httpx.AsyncClient') as mock_client_class:
             mock_client = AsyncMock()
             mock_client.post = AsyncMock(side_effect=Exception("Connection error"))
