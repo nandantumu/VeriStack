@@ -127,6 +127,17 @@ def remove_document_tags(document_id: str, tags: List[str]) -> Dict:
         return {}
 
 
+def delete_document(document_id: str) -> bool:
+    """Delete a document."""
+    try:
+        response = requests.delete(f"{API_URL}/documents/{document_id}", timeout=10)
+        response.raise_for_status()
+        return True
+    except Exception as e:
+        st.error(f"Failed to delete document: {str(e)}")
+        return False
+
+
 def chat_stream(query: str, agentic: bool = False):
     """Stream chat response. Yields tuples of (type, content) where type is 'thinking', 'response', or 'sources'."""
     try:
@@ -545,6 +556,25 @@ elif page == "📚 Manage Documents":
                         if st.button("✖️ Close", key=f"close_tags_{doc['id']}"):
                             st.session_state[f"tagging_{doc['id']}"] = False
                             st.rerun()
+                    
+                    # Delete document
+                    st.divider()
+                    if st.button("🗑️ Delete Document", key=f"delete_{doc['id']}", type="secondary"):
+                        st.session_state[f"confirm_delete_{doc['id']}"] = True
+                    
+                    if st.session_state.get(f"confirm_delete_{doc['id']}", False):
+                        st.warning(f"⚠️ Are you sure you want to delete '{doc.get('title') or doc.get('filename', 'this document')}'? This action cannot be undone.")
+                        col_yes, col_no = st.columns(2)
+                        with col_yes:
+                            if st.button("✅ Yes, Delete", key=f"confirm_yes_{doc['id']}", type="primary"):
+                                if delete_document(str(doc['id'])):
+                                    st.success("✅ Document deleted successfully!")
+                                    st.session_state[f"confirm_delete_{doc['id']}"] = False
+                                    st.rerun()
+                        with col_no:
+                            if st.button("❌ Cancel", key=f"confirm_no_{doc['id']}"):
+                                st.session_state[f"confirm_delete_{doc['id']}"] = False
+                                st.rerun()
     else:
         st.info("No documents found. Upload some PDFs to get started!")
 

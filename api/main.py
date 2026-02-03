@@ -8,7 +8,7 @@ from fastapi.responses import StreamingResponse
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.orm import Session
 from qdrant_client import QdrantClient
-from qdrant_client.models import Distance, VectorParams
+from qdrant_client.models import Distance, VectorParams, PointIdsList
 from typing import List, Optional
 
 from models.db_session import get_db
@@ -370,6 +370,47 @@ async def remove_document_tags(
     update_qdrant_payload_for_document(document_id, document, db)
     
     return DocumentResponse.from_orm(document)
+
+
+@app.delete("/documents/{document_id}")
+async def delete_document(document_id: uuid.UUID, db: Session = Depends(get_db)):
+    """Delete a document and all its associated data."""
+    document = db.query(Document).filter(Document.id == document_id).first()
+    if not document:
+        raise HTTPException(status_code=404, detail="Document not found")
+    
+    try:
+        # Get all chunks for this document to delete from Qdrant
+        from models.database import Chunk
+        chunks = db.query(Chunk).filter(Chunk.document_id == document_id).all()
+        
+        # Delete all chunks from Qdrant
+        if chunks:
+            chunk_ids = [str(chunk.id) for chunk in chunks]
+            try:
+                qdrant_client.delete(
+                    collection_name=COLLECTION_NAME,
+                    points_selector=PointIdsList(points=chunk_ids)
+                )
+            except Exception as e:
+                print(f"Warning: Could not delete chunks from Qdrant: {e}")
+        
+        # Delete the PDF file from storage
+        pdf_path = os.path.join(PDF_STORAGE_PATH, document.file_path)
+        if os.path.exists(pdf_path):
+            try:
+                os.remove(pdf_path)
+            except Exception as e:
+                print(f"Warning: Could not delete PDF file: {e}")
+        
+        # Delete the document from database (chunks and jobs will cascade)
+        db.delete(document)
+        db.commit()
+        
+        return {"success": True, "message": "Document deleted successfully"}
+    except Exception as e:
+        db.rollback()
+        raise HTTPException(status_code=500, detail=f"Failed to delete document: {str(e)}")
 
 
 @app.post("/chat")
