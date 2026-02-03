@@ -23,6 +23,8 @@ if "messages" not in st.session_state:
     st.session_state.messages = []
 if "sources" not in st.session_state:
     st.session_state.sources = []
+if "agentic_mode" not in st.session_state:
+    st.session_state.agentic_mode = False
 
 
 def check_api_health():
@@ -57,11 +59,12 @@ def get_documents() -> List[Dict]:
         return []
 
 
-def chat_stream(query: str):
+def chat_stream(query: str, agentic: bool = False):
     """Stream chat response. Yields tuples of (type, content) where type is 'thinking', 'response', or 'sources'."""
     try:
+        endpoint = f"{API_URL}/chat/agentic" if agentic else f"{API_URL}/chat/stream"
         response = requests.post(
-            f"{API_URL}/chat/stream",
+            endpoint,
             json={"message": query},
             stream=True,
             timeout=300
@@ -75,21 +78,47 @@ def chat_stream(query: str):
                 line_str = line.decode('utf-8')
                 import json
                 
-                # Check if this is JSON (sources or thinking)
+                # Check if this is JSON (sources, thinking, or agentic events)
                 if line_str.startswith('{'):
                     try:
                         data = json.loads(line_str)
-                        if "sources" in data:
-                            sources = data
-                            yield ("sources", data)
-                        elif data.get("type") == "thinking":
-                            yield ("thinking", data.get("content", ""))
+                        
+                        if agentic:
+                            # Handle agentic RAG events
+                            event_type = data.get("type")
+                            if event_type == "planning":
+                                yield ("planning", data)
+                            elif event_type == "retrieval":
+                                yield ("retrieval", data)
+                            elif event_type == "decision":
+                                yield ("decision", data)
+                            elif event_type == "thinking":
+                                yield ("thinking", data.get("content", ""))
+                            elif event_type == "synthesis":
+                                # Synthesis can be status or content
+                                if "status" in data:
+                                    yield ("synthesis_status", data.get("status"))
+                                # If it's content, it will come as a non-JSON line
+                            elif event_type == "sources":
+                                sources = data
+                                yield ("sources", data)
+                        else:
+                            # Regular RAG mode
+                            if "sources" in data:
+                                sources = data
+                                yield ("sources", data)
+                            elif data.get("type") == "thinking":
+                                yield ("thinking", data.get("content", ""))
                     except:
                         # Not valid JSON, treat as regular response
                         yield ("response", line_str)
                 else:
-                    # Regular response content
-                    yield ("response", line_str)
+                    # Regular response content (for both modes)
+                    if agentic:
+                        # In agentic mode, non-JSON lines are synthesis content
+                        yield ("response", line_str)
+                    else:
+                        yield ("response", line_str)
         
         # Return sources at the end if we haven't yielded them yet
         if sources:
@@ -151,7 +180,16 @@ with st.sidebar:
 
 
 # Main chat interface
-st.header("💬 Chat")
+col1, col2 = st.columns([3, 1])
+with col1:
+    st.header("💬 Chat")
+with col2:
+    agentic_mode = st.toggle(
+        "🤖 Agentic RAG",
+        value=st.session_state.agentic_mode,
+        help="Enable agentic RAG with query planning and iterative retrieval"
+    )
+    st.session_state.agentic_mode = agentic_mode
 
 # Display chat history
 for message in st.session_state.messages:
@@ -195,8 +233,62 @@ if prompt := st.chat_input("Ask a question about your documents..."):
         message_key = f"msg_{len(st.session_state.messages)}"
         thinking_update_counter = 0
         
+        # Agentic RAG status tracking
+        if agentic_mode:
+            agentic_status = st.empty()
+        else:
+            agentic_status = None
+        
         try:
-            for chunk_type, chunk_content in chat_stream(prompt):
+            for chunk_type, chunk_content in chat_stream(prompt, agentic=agentic_mode):
+                if agentic_mode and agentic_status:
+                    # Handle agentic RAG events
+                    if chunk_type == "planning":
+                        if isinstance(chunk_content, dict):
+                            # Planning events come as {"type": "planning", "status": ...} or {"type": "planning", "data": ...}
+                            if "status" in chunk_content:
+                                status = chunk_content.get("status", "")
+                                if status == "planning_query":
+                                    agentic_status.info("🔍 Planning query...")
+                            elif "data" in chunk_content:
+                                plan_data = chunk_content.get("data", {})
+                                if not plan_data.get("needs_retrieval", True):
+                                    agentic_status.success("💭 No retrieval needed - answering directly")
+                                else:
+                                    strategy = plan_data.get("retrieval_strategy", "single")
+                                    agentic_status.info(f"📋 Strategy: {strategy}")
+                    
+                    elif chunk_type == "retrieval":
+                        if isinstance(chunk_content, dict):
+                            # Retrieval events come as {"type": "retrieval", "status": ..., "query": ...} or {"type": "retrieval", "chunks_count": ...}
+                            status = chunk_content.get("status", "")
+                            if status == "retrieving":
+                                query = chunk_content.get("query", "")
+                                iteration = chunk_content.get("iteration", 0)
+                                if iteration:
+                                    agentic_status.info(f"🔎 Retrieving (iteration {iteration}): {query[:50]}...")
+                                else:
+                                    agentic_status.info(f"🔎 Retrieving: {query[:50]}...")
+                            elif "chunks_count" in chunk_content:
+                                count = chunk_content.get("chunks_count", 0)
+                                agentic_status.success(f"✅ Retrieved {count} chunks")
+                    
+                    elif chunk_type == "decision":
+                        if isinstance(chunk_content, dict):
+                            # Decision events come as {"type": "decision", "data": {...}} or direct data
+                            data = chunk_content.get("data", chunk_content)
+                            action = data.get("action", "")
+                            if action == "synthesize":
+                                agentic_status.info("🧠 Synthesizing answer...")
+                            elif action == "refine":
+                                refined = data.get("refined_query", "")
+                                agentic_status.info(f"🔄 Refining query: {refined[:50]}...")
+                    
+                    elif chunk_type == "synthesis_status":
+                        if agentic_status:
+                            agentic_status.info("🧠 Synthesizing answer...")
+                
+                # Common handling for thinking and response
                 if chunk_type == "thinking":
                     thinking_text += chunk_content
                     thinking_update_counter += 1
@@ -219,6 +311,10 @@ if prompt := st.chat_input("Ask a question about your documents..."):
                 elif chunk_type == "error":
                     st.error(f"Error: {chunk_content}")
                     break
+            
+            # Clear agentic status at the end
+            if agentic_mode and agentic_status:
+                agentic_status.empty()
             
             # Final update without cursor
             message_placeholder.markdown(full_response)

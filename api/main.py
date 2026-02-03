@@ -21,6 +21,7 @@ from models.schemas import (
 )
 from rag.retriever import RAGRetriever
 from rag.llm_client import OllamaClient
+from rag.agentic_rag import AgenticRAGAgent
 
 app = FastAPI(title="VeriStack API", version="1.0.0")
 
@@ -51,6 +52,7 @@ COLLECTION_NAME = os.getenv("QDRANT_COLLECTION", os.getenv("QDRANT_COLLECTION_NA
 qdrant_client = QdrantClient(url=QDRANT_URL)
 retriever = RAGRetriever(qdrant_client, EMBED_URL, COLLECTION_NAME)
 llm_client = OllamaClient(OLLAMA_URL, LLM_MODEL)
+agentic_rag = AgenticRAGAgent(retriever, llm_client, max_iterations=3, max_retrieval_per_step=5)
 
 
 def ensure_collection_exists():
@@ -304,6 +306,86 @@ Please provide a helpful answer based on the context above."""
             elif content_type == "response":
                 # Send response content
                 yield content
+    
+    return StreamingResponse(
+        generate(),
+        media_type="text/plain"
+    )
+
+
+@app.post("/chat/agentic")
+async def chat_agentic(message: ChatMessage):
+    """Agentic RAG chat endpoint with query planning and iterative retrieval."""
+    query = message.message
+    
+    if not query:
+        raise HTTPException(status_code=400, detail="Message cannot be empty")
+    
+    # Stream agentic RAG response
+    async def generate():
+        import json
+        sources = []
+        
+        async for event_type, data in agentic_rag.process_query(query):
+            if event_type == "planning":
+                # Send planning status
+                if isinstance(data, dict) and "status" in data:
+                    planning_json = json.dumps({"type": "planning", "status": data["status"]}) + "\n"
+                    yield planning_json
+                else:
+                    # Send full planning result
+                    planning_json = json.dumps({"type": "planning", "data": data}) + "\n"
+                    yield planning_json
+            
+            elif event_type == "retrieval":
+                # Send retrieval status
+                if isinstance(data, dict) and "status" in data:
+                    retrieval_json = json.dumps({
+                        "type": "retrieval",
+                        "status": data.get("status"),
+                        "query": data.get("query"),
+                        "iteration": data.get("iteration")
+                    }) + "\n"
+                    yield retrieval_json
+                elif isinstance(data, dict) and "chunks" in data:
+                    # Send retrieved chunks info
+                    chunks_info = {
+                        "type": "retrieval",
+                        "chunks_count": len(data.get("chunks", [])),
+                        "query": data.get("query"),
+                        "iteration": data.get("iteration")
+                    }
+                    retrieval_json = json.dumps(chunks_info) + "\n"
+                    yield retrieval_json
+            
+            elif event_type == "decision":
+                # Send decision
+                decision_json = json.dumps({"type": "decision", "data": data}) + "\n"
+                yield decision_json
+            
+            elif event_type == "thinking":
+                # Send thinking
+                thinking_json = json.dumps({"type": "thinking", "content": data}) + "\n"
+                yield thinking_json
+            
+            elif event_type == "synthesis":
+                # Send synthesis content (streaming)
+                if isinstance(data, dict) and "status" in data:
+                    synthesis_json = json.dumps({"type": "synthesis", "status": data["status"]}) + "\n"
+                    yield synthesis_json
+                else:
+                    # Stream response content
+                    yield data
+            
+            elif event_type == "sources":
+                # Store sources to send at the end
+                if isinstance(data, dict) and "sources" in data:
+                    sources = data["sources"]
+        
+        # Send sources at the end
+        if sources:
+            sources_json = json.dumps({"type": "sources", "sources": sources}) + "\n"
+            yield sources_json
     
     return StreamingResponse(
         generate(),
