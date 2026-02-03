@@ -10,7 +10,7 @@ python-multipart==0.0.6
 aiofiles==23.2.1
 httpx==0.25.2
 qdrant-client==1.7.0
-docling==1.0.0
+docling[asr,vlm]==1.0.0
 deepsearch-toolkit
 tiktoken==0.5.2
 python-dotenv==1.0.0

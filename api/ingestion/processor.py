@@ -16,84 +16,110 @@ from ingestion.chunker import Chunker
 
 class IngestionProcessor:
     """Process PDF ingestion jobs."""
-    
+
     def __init__(
         self,
         db: Session,
         qdrant_client: QdrantClient,
         embed_url: str,
         pdf_storage_path: str,
-        collection_name: str = "documents"
+        collection_name: str = "documents",
     ):
         self.db = db
         self.qdrant = qdrant_client
         self.embed_url = embed_url
         self.pdf_storage_path = pdf_storage_path
         self.collection_name = collection_name
-        self.extractor = PDFExtractor()
-        self.chunker = Chunker(chunk_size=512, overlap=50)
-        
+
+        # Configure extractor with environment variables
+        enable_code = os.getenv("ENABLE_CODE_ENRICHMENT", "true").lower() == "true"
+        enable_formula = (
+            os.getenv("ENABLE_FORMULA_ENRICHMENT", "true").lower() == "true"
+        )
+        enable_picture_class = (
+            os.getenv("ENABLE_PICTURE_CLASSIFICATION", "true").lower() == "true"
+        )
+        enable_picture_desc = (
+            os.getenv("ENABLE_PICTURE_DESCRIPTION", "true").lower() == "true"
+        )
+        picture_scale = int(os.getenv("PICTURE_IMAGES_SCALE", "2"))
+
+        self.extractor = PDFExtractor(
+            enable_code_enrichment=enable_code,
+            enable_formula_enrichment=enable_formula,
+            enable_picture_classification=enable_picture_class,
+            enable_picture_description=enable_picture_desc,
+            picture_images_scale=picture_scale,
+        )
+
+        chunk_size = int(os.getenv("CHUNK_SIZE_TOKENS", "2048"))
+        chunk_overlap = int(os.getenv("CHUNK_OVERLAP_TOKENS", "512"))
+        self.chunker = Chunker(chunk_size=chunk_size, overlap=chunk_overlap)
+
         # Ensure collection exists
         self._ensure_collection()
-    
+
     def _ensure_collection(self):
         """Ensure Qdrant collection exists with correct configuration."""
         try:
             collections = self.qdrant.get_collections().collections
             collection_names = [c.name for c in collections]
-            
+
             if self.collection_name not in collection_names:
                 # Create collection (dimension will be set after first embedding)
                 # We'll use 384 as default for bge-small-en-v1.5
                 self.qdrant.create_collection(
                     collection_name=self.collection_name,
-                    vectors_config=VectorParams(size=384, distance=Distance.COSINE)
+                    vectors_config=VectorParams(size=384, distance=Distance.COSINE),
                 )
         except Exception as e:
             print(f"Warning: Could not ensure collection exists: {e}")
-    
+
     def _get_embedding_dimension(self) -> int:
         """Get embedding dimension from embed service."""
         import asyncio
+
         try:
+
             async def fetch():
                 async with httpx.AsyncClient() as client:
                     response = await client.post(
                         f"{self.embed_url}/embed",
                         json={"texts": ["test"]},
-                        timeout=30.0
+                        timeout=30.0,
                     )
                     if response.status_code == 200:
                         data = response.json()
                         return data["dimension"]
                     return 384
+
             return asyncio.run(fetch())
         except Exception as e:
             print(f"Warning: Could not get embedding dimension: {e}")
         return 384  # Default for bge-small-en-v1.5
-    
+
     def _embed_texts(self, texts: list) -> list:
         """Get embeddings for a list of texts."""
         import asyncio
+
         try:
+
             async def fetch():
                 async with httpx.AsyncClient() as client:
                     response = await client.post(
-                        f"{self.embed_url}/embed",
-                        json={"texts": texts},
-                        timeout=300.0
+                        f"{self.embed_url}/embed", json={"texts": texts}, timeout=300.0
                     )
                     response.raise_for_status()
                     return response.json()["embeddings"]
-            
+
             return asyncio.run(fetch())
         except Exception as e:
             raise Exception(f"Failed to get embeddings: {e}")
-    
+
     def process_document(self, document_id: uuid.UUID) -> Dict:
         """
         Process a document: extract, chunk, embed, and store.
-        
+
         Returns:
             {"success": bool, "chunks_created": int, "error": str}
         """
@@ -101,72 +127,145 @@ class IngestionProcessor:
         document = self.db.query(Document).filter(Document.id == document_id).first()
         if not document:
             raise ValueError(f"Document {document_id} not found")
-        
+
         # Get or create job
-        job = self.db.query(IngestionJob).filter(
-            IngestionJob.document_id == document_id
-        ).first()
-        
+        job = (
+            self.db.query(IngestionJob)
+            .filter(IngestionJob.document_id == document_id)
+            .first()
+        )
+
         if not job:
             job = IngestionJob(document_id=document_id, status="pending")
             self.db.add(job)
             self.db.commit()
-        
+
         job.status = "processing"
         job.started_at = datetime.utcnow()
         self.db.commit()
-        
+
         try:
             # Extract PDF
             pdf_path = os.path.join(self.pdf_storage_path, document.file_path)
             extraction_result = self.extractor.extract(pdf_path)
-            
+
             # Update document with page count
             document.page_count = extraction_result["page_count"]
             self.db.commit()
-            
+
             # Chunk text
             chunks = self.chunker.chunk(
-                extraction_result["text"],
-                extraction_result["pages"]
+                extraction_result["text"], extraction_result["pages"]
             )
-            
+
             if not chunks:
                 raise ValueError("No chunks created from document")
-            
+
+            # Extract enriched content and map to chunks
+            enriched_content = extraction_result.get("enriched", {})
+            code_blocks = enriched_content.get("code_blocks", [])
+            formulas = enriched_content.get("formulas", [])
+            pictures = enriched_content.get("pictures", [])
+
+            # Map enriched content to chunks based on page numbers
+            chunk_enriched_map = {}
+            for chunk in chunks:
+                chunk_idx = chunk["chunk_index"]
+                page_start = chunk["page_start"]
+                page_end = chunk["page_end"]
+
+                # Find enriched content in this chunk's page range
+                chunk_codes = [
+                    cb
+                    for cb in code_blocks
+                    if page_start <= cb.get("page", 0) <= page_end
+                ]
+                chunk_formulas = [
+                    f for f in formulas if page_start <= f.get("page", 0) <= page_end
+                ]
+                chunk_pictures = [
+                    p for p in pictures if page_start <= p.get("page", 0) <= page_end
+                ]
+
+                chunk_enriched_map[chunk_idx] = {
+                    "code_blocks": chunk_codes,
+                    "formulas": chunk_formulas,
+                    "pictures": chunk_pictures,
+                }
+
             # Get embeddings for all chunks
             chunk_texts = [chunk["text"] for chunk in chunks]
             embeddings = self._embed_texts(chunk_texts)
-            
+
             # Store chunks in metadata DB
             chunk_uuids = []
             for i, chunk in enumerate(chunks):
+                chunk_idx = chunk["chunk_index"]
+                enriched_metadata = chunk_enriched_map.get(chunk_idx, {})
+
                 chunk_obj = Chunk(
                     document_id=document_id,
                     chunk_index=chunk["chunk_index"],
                     page_start=chunk["page_start"],
                     page_end=chunk["page_end"],
                     text_preview=chunk["text"][:500],  # Store preview
-                    text_length=len(chunk["text"])
+                    text_length=len(chunk["text"]),
+                    enriched_metadata=enriched_metadata if enriched_metadata else None,
                 )
                 self.db.add(chunk_obj)
                 self.db.flush()  # Get the UUID
                 chunk_uuids.append(chunk_obj.id)
-            
+
             self.db.commit()
-            
+
             # Store vectors in Qdrant
             points = []
-            for i, (chunk, embedding, chunk_uuid) in enumerate(zip(chunks, embeddings, chunk_uuids)):
+            for i, (chunk, embedding, chunk_uuid) in enumerate(
+                zip(chunks, embeddings, chunk_uuids)
+            ):
+                chunk_idx = chunk["chunk_index"]
+                enriched_metadata = chunk_enriched_map.get(chunk_idx, {})
+
                 payload = {
                     "document_id": str(document_id),
                     "chunk_index": chunk["chunk_index"],
                     "page_start": chunk["page_start"],
                     "page_end": chunk["page_end"],
                     "text": chunk["text"],
-                    "filename": document.filename
+                    "filename": document.filename,
                 }
-                
+
+                # Add enriched content metadata to payload
+                if enriched_metadata:
+                    has_code = len(enriched_metadata.get("code_blocks", [])) > 0
+                    has_formulas = len(enriched_metadata.get("formulas", [])) > 0
+                    has_pictures = len(enriched_metadata.get("pictures", [])) > 0
+
+                    if has_code or has_formulas or has_pictures:
+                        payload["enriched"] = {
+                            "has_code": has_code,
+                            "has_formulas": has_formulas,
+                            "has_pictures": has_pictures,
+                            "code_languages": list(
+                                set(
+                                    [
+                                        cb.get("language", "unknown")
+                                        for cb in enriched_metadata.get(
+                                            "code_blocks", []
+                                        )
+                                    ]
+                                )
+                            ),
+                            "picture_types": list(
+                                set(
+                                    [
+                                        p.get("classification", "unknown")
+                                        for p in enriched_metadata.get("pictures", [])
+                                    ]
+                                )
+                            ),
+                        }
+
                 # Add document metadata to payload if available
                 if document.title:
                     payload["title"] = document.title
@@ -180,42 +279,27 @@ class IngestionProcessor:
                     payload["publication_year"] = document.publication_year
                 if document.tags:
                     payload["tags"] = document.tags
-                
+
                 points.append(
-                    PointStruct(
-                        id=str(chunk_uuid),
-                        vector=embedding,
-                        payload=payload
-                    )
+                    PointStruct(id=str(chunk_uuid), vector=embedding, payload=payload)
                 )
-            
+
             # Batch upload to Qdrant
-            self.qdrant.upsert(
-                collection_name=self.collection_name,
-                points=points
-            )
-            
+            self.qdrant.upsert(collection_name=self.collection_name, points=points)
+
             # Update document and job status
             document.status = "indexed"
             job.status = "completed"
             job.completed_at = datetime.utcnow()
             self.db.commit()
-            
-            return {
-                "success": True,
-                "chunks_created": len(chunks),
-                "error": None
-            }
-            
+
+            return {"success": True, "chunks_created": len(chunks), "error": None}
+
         except Exception as e:
             # Update status to failed
             document.status = "failed"
             job.status = "failed"
             job.error_message = str(e)
             self.db.commit()
-            
-            return {
-                "success": False,
-                "chunks_created": 0,
-                "error": str(e)
-            }
+
+            return {"success": False, "chunks_created": 0, "error": str(e)}

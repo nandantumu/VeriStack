@@ -72,6 +72,7 @@ class Chunk(Base):
     page_end = Column(Integer, nullable=False)
     text_preview = Column(Text)
     text_length = Column(Integer)
+    enriched_metadata = Column(JSONB)  # Store enriched content metadata (code, formulas, pictures)
     created_at = Column(DateTime(timezone=True), server_default=func.now())
 
     document = relationship("Document", back_populates="chunks")
