@@ -66,11 +66,11 @@ class IngestionProcessor:
             collection_names = [c.name for c in collections]
 
             if self.collection_name not in collection_names:
-                # Create collection (dimension will be set after first embedding)
-                # We'll use 384 as default for bge-small-en-v1.5
+                # Use embed service dimension so it matches actual model output
+                size = self._get_embedding_dimension()
                 self.qdrant.create_collection(
                     collection_name=self.collection_name,
-                    vectors_config=VectorParams(size=384, distance=Distance.COSINE),
+                    vectors_config=VectorParams(size=size, distance=Distance.COSINE),
                 )
         except Exception as e:
             print(f"Warning: Could not ensure collection exists: {e}")

@@ -84,22 +84,27 @@ A complete self-hosted Retrieval-Augmented Generation (RAG) stack that runs enti
 | Postgres | 5432 | Metadata database (internal) |
 | Ollama | 11434 | LLM server |
 | Embed Service | 8080 | Embedding and reranking service (internal) |
+| **Grafana** | **3001** | **Monitoring dashboard (GPU, VRAM, logs)** |
+| Prometheus | 9091 | Metrics storage (GPU/DCGM) |
+| Loki | 3100 | Log aggregation (internal) |
 
 ## Configuration
 
-Create a `.env` file (optional) to customize settings:
+All service config and environment variables live in **`.env.example`**. Compose uses that file by default so the stack runs without any setup.
 
-```env
-# Embedding models
-EMBED_MODEL_NAME=BAAI/bge-small-en-v1.5
-RERANK_MODEL_NAME=BAAI/bge-reranker-base
+To override (e.g. passwords, model names, or feature flags):
 
-# Qdrant collection name
-QDRANT_COLLECTION_NAME=documents
+1. Copy the template: `cp .env.example .env`
+2. Edit `.env` with your values
+3. In `docker-compose.yml`, change each `env_file: .env.example` to `env_file: .env` (or use a `docker-compose.override.yml` that sets `env_file: .env` for the services you need to override)
 
-# Ollama model (set in docker-compose or via environment)
-OLLAMA_MODEL=llama3.2:14b
-```
+Variables are grouped in `.env.example` by service (PostgreSQL, embed, API, worker, web). Key ones:
+
+- **PostgreSQL**: `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB`
+- **Embed**: `EMBEDDING_MODEL`, `RERANKER_MODEL`
+- **API / LLM**: `LLM_MODEL`, `LLM_TEMPERATURE`, chunk/retrieval sizes, Docling enrichment flags
+- **Worker**: overrides in compose (smaller chunks, picture enrichments off by default)
+- **Web**: `API_URL`
 
 ## Usage
 
@@ -119,6 +124,23 @@ OLLAMA_MODEL=llama3.2:14b
    - Rerank results for better relevance
    - Generate an answer using the LLM with retrieved context
 3. Sources are shown with page numbers
+
+### Monitoring (GPU, VRAM & logs)
+
+The stack includes an optional monitoring suite: **Grafana** (dashboard), **Prometheus** (metrics), **Loki** (logs), **Promtail** (log collection), **NVIDIA DCGM Exporter** (GPU metrics per device), and a **per-container GPU exporter** (GPU memory per Docker container). They start with the rest of the stack.
+
+1. **Open Grafana:** http://localhost:3001  
+   - Login: `admin` / `admin` (change on first login if desired).
+
+2. **Dashboard:** Open **Dashboards → VeriStack → VeriStack – GPU, VRAM & logs**.  
+   - **GPU utilization (%)** and **GPU VRAM used** per device (from DCGM).  
+   - **Per-container GPU usage**: **GPU memory by container** (stacked and per-line) so you can see which container (e.g. `veristack_embed`, `veristack_worker`, `veristack_ollama`) is using how much VRAM.  
+   - **GPU temperature** and **GPU power usage**.  
+   - **All container logs** (Loki): aggregated logs from all Docker containers; filter by `container` (e.g. `veristack_api`, `veristack_worker`).
+
+3. **Logs only:** In Grafana go to **Explore**, choose **Loki**, and run e.g. `{container=~"veristack_.+"}` to see VeriStack container logs.
+
+GPU metrics require the **NVIDIA Container Toolkit** and drivers on the host; see [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/). If you have no GPU, the DCGM exporter may fail to start; you can still use Grafana for Prometheus (self-metrics) and Loki/Promtail for logs.
 
 ### API Endpoints
 
@@ -162,6 +184,9 @@ All persistent data is stored in Docker volumes:
 - `veristack_vector_data` - Qdrant vector database
 - `veristack_metadata_data` - PostgreSQL database
 - `veristack_ollama_models` - Ollama model cache
+- `prometheus_data` - Prometheus metrics (monitoring)
+- `loki_data` - Loki logs (monitoring)
+- `grafana_data` - Grafana dashboards and settings (monitoring)
 
 ## Development
 
@@ -179,6 +204,12 @@ VeriStack/
 │   └── server.py          # Embedding and reranking endpoints
 ├── web/                   # Streamlit UI
 │   └── app.py             # Web interface
+├── monitoring/            # Optional: Grafana, Prometheus, Loki, Promtail, DCGM, per-container GPU
+│   ├── gpu-container-exporter/  # Per-container GPU memory (nvidia-smi + Docker)
+│   ├── prometheus/       # Prometheus config
+│   ├── loki/              # Loki config
+│   ├── promtail/          # Promtail config (Docker log collection)
+│   └── grafana/           # Grafana provisioning (datasources, dashboards)
 └── scripts/               # Backup/restore scripts
 ```
 

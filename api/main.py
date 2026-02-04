@@ -62,19 +62,41 @@ def ensure_collection_exists():
     try:
         collections = qdrant_client.get_collections().collections
         collection_names = [c.name for c in collections]
-        
+
         if COLLECTION_NAME not in collection_names:
-            # Create collection (dimension 384 for bge-small-en-v1.5)
-            embedding_dim = int(os.getenv("EMBEDDING_DIMENSION", "384"))
-            qdrant_client.create_collection(
-                collection_name=COLLECTION_NAME,
-                vectors_config=VectorParams(size=embedding_dim, distance=Distance.COSINE)
-            )
-            print(f"Created Qdrant collection '{COLLECTION_NAME}' with dimension {embedding_dim}")
+            # Resolve dimension from embed service so it matches actual model output
+            embedding_dim = _resolve_embedding_dimension()
+            if embedding_dim is not None:
+                qdrant_client.create_collection(
+                    collection_name=COLLECTION_NAME,
+                    vectors_config=VectorParams(size=embedding_dim, distance=Distance.COSINE)
+                )
+                print(f"Created Qdrant collection '{COLLECTION_NAME}' with dimension {embedding_dim}")
+            else:
+                print(f"Qdrant collection '{COLLECTION_NAME}' not created (embed service unreachable); will be created on first ingestion")
         else:
             print(f"Qdrant collection '{COLLECTION_NAME}' already exists")
     except Exception as e:
         print(f"Warning: Could not ensure collection exists: {e}")
+
+
+def _resolve_embedding_dimension():
+    """Get embedding dimension from embed service; fallback to EMBEDDING_DIMENSION env or None to skip creation."""
+    try:
+        import httpx
+        with httpx.Client(timeout=15.0) as client:
+            r = client.post(
+                f"{EMBED_URL}/embed",
+                json={"texts": ["dimension-probe"]},
+            )
+            if r.status_code == 200:
+                dim = r.json().get("dimension")
+                if isinstance(dim, int) and dim > 0:
+                    return dim
+    except Exception:
+        pass
+    fallback = os.getenv("EMBEDDING_DIMENSION")
+    return int(fallback) if fallback else None
 
 
 # Ensure collection exists on startup

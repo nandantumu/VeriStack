@@ -1,13 +1,11 @@
 # GPU services (ollama, embed, worker) require NVIDIA Container Toolkit: https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/
+# Env: .env.example is used by default (committed). Copy to .env to override (see README Configuration).
 services:
   # PostgreSQL - Metadata Storage
   postgres:
     image: postgres:16-alpine
     container_name: veristack_postgres
-    environment:
-      - POSTGRES_USER=${POSTGRES_USER:-veristack}
-      - POSTGRES_PASSWORD=${POSTGRES_PASSWORD:-veristack}
-      - POSTGRES_DB=${POSTGRES_DB:-veristack}
+    env_file: .env.example
     volumes:
       - postgres_data:/var/lib/postgresql/data
       - ./api/init_db.sql:/docker-entrypoint-initdb.d/init.sql:ro
@@ -64,10 +62,12 @@ services:
     container_name: veristack_embed
     ports:
       - "8080:8080"
+    env_file: .env.example
     environment:
-      - EMBEDDING_MODEL=${EMBEDDING_MODEL:-BAAI/bge-small-en-v1.5}
-      - RERANKER_MODEL=${RERANKER_MODEL:-BAAI/bge-reranker-base}
-      - NVIDIA_VISIBLE_DEVICES=all
+      # Persist Hugging Face model cache to volume (avoids re-download on restart)
+      - HF_HOME=/cache/huggingface
+    volumes:
+      - embed_model_cache:/cache/huggingface
     deploy:
       resources:
         reservations:
@@ -92,29 +92,7 @@ services:
     container_name: veristack_api
     ports:
       - "8000:8000"
-    environment:
-      - DATABASE_URL=${DATABASE_URL:-postgresql://veristack:veristack@postgres:5432/veristack}
-      - QDRANT_HOST=${QDRANT_HOST:-qdrant}
-      - QDRANT_PORT=${QDRANT_PORT:-6333}
-      - QDRANT_COLLECTION=${QDRANT_COLLECTION:-documents}
-      - EMBED_SERVICE_URL=${EMBED_SERVICE_URL:-http://embed:8080}
-      - LLM_SERVICE_URL=${LLM_SERVICE_URL:-http://ollama:11434}
-      - LLM_MODEL=${LLM_MODEL:-qwen3:14b}
-      - LLM_TEMPERATURE=${LLM_TEMPERATURE:-0.7}
-      - LLM_CONTEXT_LENGTH=${LLM_CONTEXT_LENGTH:-8192}
-      - PDF_STORAGE_PATH=${PDF_STORAGE_PATH:-/data/pdfs}
-      - MAX_UPLOAD_SIZE_MB=${MAX_UPLOAD_SIZE_MB:-100}
-      - CHUNK_SIZE_TOKENS=${CHUNK_SIZE_TOKENS:-2048}
-      - CHUNK_OVERLAP_TOKENS=${CHUNK_OVERLAP_TOKENS:-512}
-      - RETRIEVAL_TOP_K=${RETRIEVAL_TOP_K:-20}
-      - RERANK_TOP_N=${RERANK_TOP_N:-5}
-      - EMBEDDING_DIMENSION=${EMBEDDING_DIMENSION:-384}
-      - LOG_LEVEL=${LOG_LEVEL:-INFO}
-      - ENABLE_CODE_ENRICHMENT=${ENABLE_CODE_ENRICHMENT:-true}
-      - ENABLE_FORMULA_ENRICHMENT=${ENABLE_FORMULA_ENRICHMENT:-true}
-      - ENABLE_PICTURE_CLASSIFICATION=${ENABLE_PICTURE_CLASSIFICATION:-true}
-      - ENABLE_PICTURE_DESCRIPTION=${ENABLE_PICTURE_DESCRIPTION:-true}
-      - PICTURE_IMAGES_SCALE=${PICTURE_IMAGES_SCALE:-2}
+    env_file: .env.example
     volumes:
       - pdf_storage:/data/pdfs
     depends_on:
@@ -133,32 +111,21 @@ services:
     networks:
       - veristack
 
-  # Ingestion Worker
+  # Ingestion Worker (uses .env.example; overrides below for smaller chunks and no picture enrichments)
   worker:
     build:
       context: ./api
       dockerfile: Dockerfile
     container_name: veristack_worker
     command: uv run python -m ingestion.worker
+    env_file: .env.example
     environment:
-      - DATABASE_URL=${DATABASE_URL:-postgresql://veristack:veristack@postgres:5432/veristack}
-      - QDRANT_HOST=${QDRANT_HOST:-qdrant}
-      - QDRANT_PORT=${QDRANT_PORT:-6333}
-      - QDRANT_COLLECTION=${QDRANT_COLLECTION:-documents}
-      - EMBED_SERVICE_URL=${EMBED_SERVICE_URL:-http://embed:8080}
-      - PDF_STORAGE_PATH=${PDF_STORAGE_PATH:-/data/pdfs}
-      - CHUNK_SIZE_TOKENS=${CHUNK_SIZE_TOKENS:-512}
-      - CHUNK_OVERLAP_TOKENS=${CHUNK_OVERLAP_TOKENS:-50}
-      - WORKER_POLL_INTERVAL=${WORKER_POLL_INTERVAL:-5}
-      - WORKER_MAX_RETRIES=${WORKER_MAX_RETRIES:-3}
-      - EMBEDDING_DIMENSION=${EMBEDDING_DIMENSION:-384}
-      - LOG_LEVEL=${LOG_LEVEL:-INFO}
-      - ENABLE_CODE_ENRICHMENT=${ENABLE_CODE_ENRICHMENT:-true}
-      - ENABLE_FORMULA_ENRICHMENT=${ENABLE_FORMULA_ENRICHMENT:-true}
-      - ENABLE_PICTURE_CLASSIFICATION=${ENABLE_PICTURE_CLASSIFICATION:-false}
-      - ENABLE_PICTURE_DESCRIPTION=${ENABLE_PICTURE_DESCRIPTION:-false}
-      - PICTURE_IMAGES_SCALE=${PICTURE_IMAGES_SCALE:-2}
-      - NVIDIA_VISIBLE_DEVICES=all
+      - CHUNK_SIZE_TOKENS=512
+      - CHUNK_OVERLAP_TOKENS=50
+      - ENABLE_PICTURE_CLASSIFICATION=false
+      - ENABLE_PICTURE_DESCRIPTION=false
+      - WORKER_POLL_INTERVAL=5
+      - WORKER_MAX_RETRIES=3
     deploy:
       resources:
         reservations:
@@ -186,8 +153,7 @@ services:
     container_name: veristack_web
     ports:
       - "8501:8501"
-    environment:
-      - API_URL=${API_URL:-http://api:8000}
+    env_file: .env.example
     depends_on:
       api:
         condition: service_healthy
@@ -200,6 +166,117 @@ services:
     networks:
       - veristack
 
+  # --- Monitoring (optional): GPU/VRAM + aggregated logs dashboard ---
+  # NVIDIA DCGM Exporter – GPU utilization and VRAM metrics (requires NVIDIA drivers + container toolkit)
+  dcgm-exporter:
+    image: nvidia/dcgm-exporter:4.4.2-4.7.1-ubuntu22.04
+    container_name: veristack_dcgm_exporter
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    cap_drop:
+      - ALL
+    cap_add:
+      - SYS_ADMIN
+    security_opt:
+      - no-new-privileges:false
+    restart: unless-stopped
+    networks:
+      - veristack
+
+  # Per-container GPU usage (nvidia-smi + Docker → container name)
+  gpu-container-exporter:
+    build:
+      context: ./monitoring/gpu-container-exporter
+      dockerfile: Dockerfile
+    container_name: veristack_gpu_container_exporter
+    pid: "host"
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      - /proc:/host/proc:ro
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    restart: unless-stopped
+    networks:
+      - veristack
+
+  # Prometheus – scrapes DCGM and per-container GPU exporter
+  prometheus:
+    image: prom/prometheus:latest
+    container_name: veristack_prometheus
+    command:
+      - --config.file=/etc/prometheus/prometheus.yml
+      - --storage.tsdb.path=/prometheus
+      - --web.enable-lifecycle
+    volumes:
+      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - prometheus_data:/prometheus
+    ports:
+      - "9091:9090"   # host 9091 to avoid conflict with other tools on 9090
+    restart: unless-stopped
+    networks:
+      - veristack
+
+  # Loki – log aggregation (receives from Promtail)
+  loki:
+    image: grafana/loki:latest
+    container_name: veristack_loki
+    command: -config.file=/etc/loki/loki-config.yml
+    volumes:
+      - ./monitoring/loki/loki-config.yml:/etc/loki/loki-config.yml:ro
+      - loki_data:/loki
+    ports:
+      - "3100:3100"
+    restart: unless-stopped
+    networks:
+      - veristack
+
+  # Promtail – collects Docker container logs and sends to Loki (mount host Docker paths)
+  promtail:
+    image: grafana/promtail:latest
+    container_name: veristack_promtail
+    command: -config.file=/etc/promtail/promtail.yml
+    volumes:
+      - ./monitoring/promtail/promtail.yml:/etc/promtail/promtail.yml:ro
+      - /var/lib/docker/containers:/var/lib/docker/containers:ro
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    restart: unless-stopped
+    depends_on:
+      - loki
+    networks:
+      - veristack
+
+  # Grafana – dashboards for GPU/VRAM (Prometheus) and logs (Loki)
+  grafana:
+    image: grafana/grafana:latest
+    container_name: veristack_grafana
+    environment:
+      - GF_SECURITY_ADMIN_USER=admin
+      - GF_SECURITY_ADMIN_PASSWORD=admin
+      - GF_USERS_ALLOW_SIGN_UP=false
+      - GF_SERVER_ROOT_URL=http://localhost:3001
+      - GF_INSTALL_PLUGINS=grafana-piechart-panel
+    volumes:
+      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+      - grafana_data:/var/lib/grafana
+    ports:
+      - "3001:3000"   # host 3001 to avoid conflict with other tools on 3000
+    restart: unless-stopped
+    depends_on:
+      - prometheus
+      - loki
+    networks:
+      - veristack
+
 volumes:
   pdf_storage:
     driver: local
@@ -208,6 +285,14 @@ volumes:
   qdrant_data:
     driver: local
   ollama_models:
+    driver: local
+  embed_model_cache:
+    driver: local
+  prometheus_data:
+    driver: local
+  loki_data:
+    driver: local
+  grafana_data:
     driver: local
 
 networks:

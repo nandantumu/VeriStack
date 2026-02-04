@@ -1,0 +1,42 @@
+# Promtail config: collect logs from VeriStack containers only (filters out other containers to avoid old log errors).
+# Logs are sent to Loki; use Grafana Explore with datasource "Loki" to query.
+# See https://grafana.com/docs/loki/latest/send-data/promtail/configuration/
+
+server:
+  http_listen_port: 9080
+  grpc_listen_port: 0
+
+positions:
+  filename: /tmp/positions.yaml
+
+clients:
+  - url: http://loki:3100/loki/api/v1/push
+
+scrape_configs:
+  # Discover containers via Docker socket and read their log files
+  - job_name: docker
+    docker_sd_configs:
+      - host: unix:///var/run/docker.sock
+        refresh_interval: 5s
+    relabel_configs:
+      # Only collect logs from VeriStack containers (drop others to avoid old log errors)
+      - source_labels: [__meta_docker_container_name]
+        regex: '/veristack_'
+        action: keep
+      # Use container name as the log stream label
+      - source_labels: [__meta_docker_container_name]
+        target_label: container
+        regex: '/(.*)'
+        replacement: '${1}'
+      - source_labels: [__meta_docker_container_log_stream]
+        target_label: stream
+      - source_labels: [__meta_docker_container_id]
+        target_label: container_id
+    pipeline_stages:
+      # Docker JSON log format: {"log":"...","stream":"stdout","time":"..."}
+      - json:
+          expressions:
+            output: log
+            stream: stream
+      - output:
+          source: output

@@ -1,0 +1,16 @@
+# Provision Grafana dashboards from JSON files.
+# See https://grafana.com/docs/grafana/latest/administration/provisioning/#dashboards
+
+apiVersion: 1
+
+providers:
+  - name: VeriStack
+    orgId: 1
+    folder: VeriStack
+    folderUid: veristack
+    type: file
+    disableDeletion: false
+    updateIntervalSeconds: 30
+    allowUiUpdates: true
+    options:
+      path: /etc/grafana/provisioning/dashboards/json
