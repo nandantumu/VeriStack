@@ -1,0 +1,13 @@
+<script lang="ts">
+	import { cn } from '$lib/utils';
+
+	interface Props {
+		class?: string;
+	}
+
+	export let className: string = '';
+</script>
+
+<div class={cn('flex flex-col space-y-1.5 text-center sm:text-left', className)}>
+	<slot />
+</div>

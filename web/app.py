@@ -25,7 +25,7 @@ page = st.sidebar.selectbox("Navigation", ["💬 Chat", "📚 Manage Documents"]
 if "messages" not in st.session_state:
     st.session_state.messages = []
 if "sources" not in st.session_state:
-    st.session_state.sources = []
+    st.session_state.sodurces = []
 if "agentic_mode" not in st.session_state:
     st.session_state.agentic_mode = False
 
