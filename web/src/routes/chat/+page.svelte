@@ -167,28 +167,35 @@
 							];
 						}
 					} else if (retrievalData.chunks_count !== undefined) {
+						const query = retrievalData.query || '';
 						const existingRetrieval = currentToolCalls.find(
 							(tc) => tc.type === 'retrieval' && tc.status === 'active'
 						);
 						if (existingRetrieval) {
 							existingRetrieval.status = 'complete';
-							existingRetrieval.description = `Retrieved ${retrievalData.chunks_count} chunks`;
+							existingRetrieval.description = `Query: "${query}" → Retrieved ${retrievalData.chunks_count} chunks`;
 							currentToolCalls = [...currentToolCalls];
 						}
 					}
 				} else if (eventType === 'decision') {
-					const decisionData = content as { data?: { action?: string; refined_query?: string } };
+					const decisionData = content as { data?: { action?: string; refined_query?: string; reasoning?: string } };
 					const data =
-						decisionData.data || (decisionData as { action?: string; refined_query?: string });
+						decisionData.data || (decisionData as { action?: string; refined_query?: string; reasoning?: string });
+					
+					let description = data?.reasoning || undefined;
+					if (data?.action === 'refine' && data?.refined_query) {
+						description = `New query: "${data.refined_query}"`;
+						if (data.reasoning) {
+							description += ` (${data.reasoning})`;
+						}
+					}
+					
 					currentToolCalls = [
 						...currentToolCalls,
 						{
 							type: 'decision',
-							label: data?.action === 'synthesize' ? 'Decision: Synthesize' : 'Decision: Refine',
-							description:
-								data?.action === 'refine'
-									? `Refined query: ${data?.refined_query?.slice(0, 100)}`
-									: undefined,
+							label: data?.action === 'synthesize' ? 'Decision: Synthesize' : data?.action === 'refine' ? 'Decision: Refine Query' : 'Decision: Continue',
+							description,
 							status: 'complete'
 						}
 					];
