@@ -1,5 +1,6 @@
 <script lang="ts">
 	import { Input } from '$lib/components/ui/input';
+	import { Textarea } from '$lib/components/ui/textarea';
 	import { Button } from '$lib/components/ui/button';
 	import {
 		Table,
@@ -10,12 +11,26 @@
 		TableRow
 	} from '$lib/components/ui/table';
 	import { Badge } from '$lib/components/ui/badge';
-	import { X, ChevronDown, ChevronRight, Trash2, Loader2, Upload } from '@lucide/svelte';
+	import {
+		X,
+		ChevronDown,
+		ChevronRight,
+		Trash2,
+		Loader2,
+		Upload,
+		Edit2,
+		Save,
+		X as XIcon,
+		Plus
+	} from '@lucide/svelte';
 	import PageHeader from '$lib/components/PageHeader.svelte';
 	import {
 		getDocuments,
 		deleteDocument as deleteDocumentApi,
 		uploadDocument,
+		updateDocument,
+		addDocumentTags,
+		removeDocumentTags,
 		type Document
 	} from '$lib/api/documents';
 	import { onMount } from 'svelte';
@@ -30,6 +45,7 @@
 		pages?: string;
 		chunks?: string;
 		error?: string | null;
+		original: Document; // Store original document data for expanded view
 	}
 
 	let documents = $state<DisplayDocument[]>([]);
@@ -38,6 +54,25 @@
 	let searchQuery = $state('');
 	let expandedRows = $state<Set<string | number>>(new Set());
 	let searchTimeout: ReturnType<typeof setTimeout> | null = null;
+	let editingRows = $state<Set<string | number>>(new Set());
+	let editingTags = $state<Set<string | number>>(new Set());
+
+	// Edit state for each document
+	let editValues = $state<
+		Record<
+			string | number,
+			{
+				title: string;
+				authors: string;
+				venue: string;
+				publication_month: string;
+				publication_year: string;
+			}
+		>
+	>({});
+
+	// Tag management state
+	let newTagInputs = $state<Record<string | number, string>>({});
 
 	// Upload state
 	let uploading = $state(false);
@@ -84,7 +119,8 @@
 			statusRaw: doc.status,
 			pages: pagesStr,
 			chunks: undefined, // API doesn't provide chunk count directly
-			error: doc.status === 'failed' ? 'Document processing failed' : null
+			error: doc.status === 'failed' ? 'Document processing failed' : null,
+			original: doc // Store original document for expanded view
 		};
 	}
 
@@ -191,6 +227,101 @@
 
 	function triggerFileInput() {
 		fileInput?.click();
+	}
+
+	// Edit functions
+	function startEditing(docId: string | number, orig: Document) {
+		editingRows = new Set(editingRows).add(docId);
+		editValues = {
+			...editValues,
+			[docId]: {
+				title: orig.title || '',
+				authors: Array.isArray(orig.authors) ? orig.authors.join(', ') : orig.authors || '',
+				venue: orig.venue || '',
+				publication_month: orig.publication_month?.toString() || '',
+				publication_year: orig.publication_year?.toString() || ''
+			}
+		};
+	}
+
+	function cancelEditing(docId: string | number) {
+		const newSet = new Set(editingRows);
+		newSet.delete(docId);
+		editingRows = newSet;
+		const newValues = { ...editValues };
+		delete newValues[docId];
+		editValues = newValues;
+	}
+
+	async function saveEditing(docId: string | number) {
+		const values = editValues[docId];
+		if (!values) return;
+
+		const updateData: Partial<Document> = {};
+
+		if (values.title) updateData.title = values.title;
+		if (values.authors) {
+			updateData.authors = values.authors
+				.split(',')
+				.map((a) => a.trim())
+				.filter((a) => a);
+		}
+		if (values.venue) updateData.venue = values.venue;
+		if (values.publication_month) {
+			updateData.publication_month = parseInt(values.publication_month);
+		}
+		if (values.publication_year) {
+			updateData.publication_year = parseInt(values.publication_year);
+		}
+
+		try {
+			await updateDocument(docId, updateData);
+			await loadDocuments(); // Reload to get updated data
+			cancelEditing(docId);
+		} catch (err) {
+			error = err instanceof Error ? err.message : 'Failed to update document';
+			console.error('Error updating document:', err);
+		}
+	}
+
+	function toggleTagEditing(docId: string | number) {
+		if (editingTags.has(docId)) {
+			const newSet = new Set(editingTags);
+			newSet.delete(docId);
+			editingTags = newSet;
+			const newInputs = { ...newTagInputs };
+			delete newInputs[docId];
+			newTagInputs = newInputs;
+		} else {
+			editingTags = new Set(editingTags).add(docId);
+			if (!newTagInputs[docId]) {
+				newTagInputs = { ...newTagInputs, [docId]: '' };
+			}
+		}
+	}
+
+	async function addTag(docId: string | number) {
+		const tag = newTagInputs[docId]?.trim();
+		if (!tag) return;
+
+		try {
+			await addDocumentTags(docId, [tag]);
+			newTagInputs[docId] = '';
+			await loadDocuments(); // Reload to get updated tags
+		} catch (err) {
+			error = err instanceof Error ? err.message : 'Failed to add tag';
+			console.error('Error adding tag:', err);
+		}
+	}
+
+	async function removeTag(docId: string | number, tag: string) {
+		try {
+			await removeDocumentTags(docId, [tag]);
+			await loadDocuments(); // Reload to get updated tags
+		} catch (err) {
+			error = err instanceof Error ? err.message : 'Failed to remove tag';
+			console.error('Error removing tag:', err);
+		}
 	}
 
 	onMount(() => {
@@ -316,8 +447,8 @@
 						<TableHead class="w-12"></TableHead>
 						<TableHead class="underline">Title</TableHead>
 						<TableHead class="underline">Authors</TableHead>
-						<TableHead class="underline">Year</TableHead>
-						<TableHead class="underline">Status</TableHead>
+						<TableHead class="w-24 underline">Year</TableHead>
+						<TableHead class="w-28 underline">Status</TableHead>
 					</TableRow>
 				</TableHeader>
 				<TableBody>
@@ -346,11 +477,13 @@
 									{/if}
 								</Button>
 							</TableCell>
-							<TableCell>
-								<div class="font-medium">{doc.title}</div>
+							<TableCell class="max-w-xs">
+								<div class="truncate font-medium" title={doc.title}>{doc.title}</div>
 							</TableCell>
-							<TableCell>{doc.authors}</TableCell>
-							<TableCell>{doc.year}</TableCell>
+							<TableCell class="max-w-xs">
+								<div class="truncate" title={doc.authors}>{doc.authors}</div>
+							</TableCell>
+							<TableCell class="whitespace-nowrap">{doc.year}</TableCell>
 							<TableCell>
 								<Badge
 									variant={doc.statusRaw === 'failed'
@@ -364,30 +497,253 @@
 							</TableCell>
 						</TableRow>
 						{#if isExpanded}
+							{@const orig = doc.original}
 							<TableRow class="bg-muted/30">
-								<TableCell colspan={5}>
-									<div class="relative">
+								<TableCell colspan={5} class="max-w-0">
+									{@const isEditing = editingRows.has(doc.id)}
+									{@const editVals = editValues[doc.id] || {
+										title: '',
+										authors: '',
+										venue: '',
+										publication_month: '',
+										publication_year: ''
+									}}
+									<div class="relative max-w-full overflow-hidden">
 										<div class="space-y-3 px-6 py-4 pr-12">
+											{#if isEditing}
+												<!-- Edit Mode -->
+												<div class="min-w-0">
+													<div class="mb-1 text-sm font-medium text-muted-foreground">Title</div>
+													<Input
+														bind:value={editVals.title}
+														placeholder="Enter title"
+														class="w-full"
+													/>
+												</div>
+												<div class="min-w-0">
+													<div class="mb-1 text-sm font-medium text-muted-foreground">Filename</div>
+													<div class="text-sm text-wrap text-muted-foreground">
+														{orig.filename || 'N/A'}
+													</div>
+												</div>
+												<div class="min-w-0">
+													<div class="mb-1 text-sm font-medium text-muted-foreground">
+														Authors (comma-separated)
+													</div>
+													<Input
+														bind:value={editVals.authors}
+														placeholder="e.g., John Doe, Jane Smith"
+														class="w-full"
+													/>
+												</div>
+												<div class="grid grid-cols-2 gap-4">
+													<div>
+														<div class="mb-1 text-sm font-medium text-muted-foreground">Venue</div>
+														<Input
+															bind:value={editVals.venue}
+															placeholder="Enter venue"
+															class="w-full"
+														/>
+													</div>
+													<div>
+														<div class="mb-1 text-sm font-medium text-muted-foreground">
+															Publication Month
+														</div>
+														<Input
+															type="number"
+															bind:value={editVals.publication_month}
+															placeholder="1-12"
+															min="1"
+															max="12"
+															class="w-full"
+														/>
+													</div>
+													<div>
+														<div class="mb-1 text-sm font-medium text-muted-foreground">
+															Publication Year
+														</div>
+														<Input
+															type="number"
+															bind:value={editVals.publication_year}
+															placeholder="e.g., 2024"
+															min="1900"
+															max="2100"
+															class="w-full"
+														/>
+													</div>
+													<div>
+														<div class="mb-1 text-sm font-medium text-muted-foreground">Status</div>
+														<div class="text-sm">{doc.status}</div>
+													</div>
+												</div>
+												<div class="flex gap-2 pt-2">
+													<Button size="sm" onclick={() => saveEditing(doc.id)}>
+														<Save class="mr-2 h-4 w-4" />
+														Save
+													</Button>
+													<Button size="sm" variant="outline" onclick={() => cancelEditing(doc.id)}>
+														<XIcon class="mr-2 h-4 w-4" />
+														Cancel
+													</Button>
+												</div>
+											{:else}
+												<!-- Display Mode -->
+												<div class="flex items-start justify-between">
+													<div class="flex-1 space-y-3">
+														<div class="min-w-0">
+															<div class="mb-1 text-sm font-medium text-muted-foreground">
+																Title
+															</div>
+															<div class="text-sm font-medium text-wrap">{orig.title || 'N/A'}</div>
+														</div>
+														<div class="min-w-0">
+															<div class="mb-1 text-sm font-medium text-muted-foreground">
+																Filename
+															</div>
+															<div class="text-sm text-wrap">{orig.filename || 'N/A'}</div>
+														</div>
+														<div class="min-w-0">
+															<div class="mb-1 text-sm font-medium text-muted-foreground">
+																Authors
+															</div>
+															<div class="text-sm text-wrap">
+																{#if orig.authors}
+																	{#if Array.isArray(orig.authors)}
+																		{orig.authors.join(', ') || 'N/A'}
+																	{:else}
+																		{orig.authors || 'N/A'}
+																	{/if}
+																{:else}
+																	N/A
+																{/if}
+															</div>
+														</div>
+														<div class="grid grid-cols-2 gap-4">
+															<div>
+																<div class="mb-1 text-sm font-medium text-muted-foreground">
+																	Venue
+																</div>
+																<div class="text-sm">{orig.venue || 'N/A'}</div>
+															</div>
+															<div>
+																<div class="mb-1 text-sm font-medium text-muted-foreground">
+																	Publication Date
+																</div>
+																<div class="text-sm">
+																	{#if orig.publication_year}
+																		{#if orig.publication_month}
+																			{orig.publication_month}/{orig.publication_year}
+																		{:else}
+																			{orig.publication_year}
+																		{/if}
+																	{:else}
+																		N/A
+																	{/if}
+																</div>
+															</div>
+															<div>
+																<div class="mb-1 text-sm font-medium text-muted-foreground">
+																	Status
+																</div>
+																<div class="text-sm">{doc.status}</div>
+															</div>
+															{#if doc.pages}
+																<div>
+																	<div class="mb-1 text-sm font-medium text-muted-foreground">
+																		Pages
+																	</div>
+																	<div class="text-sm">{doc.pages}</div>
+																</div>
+															{/if}
+														</div>
+													</div>
+													<Button
+														variant="ghost"
+														size="sm"
+														class="ml-4"
+														onclick={() => startEditing(doc.id, orig)}
+													>
+														<Edit2 class="mr-2 h-4 w-4" />
+														Edit
+													</Button>
+												</div>
+											{/if}
+
+											<!-- Tags Section -->
+											<div class="border-t pt-3">
+												<div class="mb-2 flex items-center justify-between">
+													<div class="text-sm font-medium text-muted-foreground">Tags</div>
+													{#if !editingTags.has(doc.id)}
+														<Button
+															variant="ghost"
+															size="sm"
+															onclick={() => toggleTagEditing(doc.id)}
+														>
+															<Edit2 class="mr-2 h-4 w-4" />
+															Manage Tags
+														</Button>
+													{/if}
+												</div>
+												{#if editingTags.has(doc.id)}
+													<div class="space-y-2">
+														<div class="flex gap-2">
+															<Input
+																bind:value={newTagInputs[doc.id]}
+																placeholder="Enter tag name"
+																class="flex-1"
+																onkeydown={(e) => {
+																	if (e.key === 'Enter') {
+																		e.preventDefault();
+																		addTag(doc.id);
+																	}
+																}}
+															/>
+															<Button size="sm" onclick={() => addTag(doc.id)}>
+																<Plus class="h-4 w-4" />
+															</Button>
+															<Button
+																size="sm"
+																variant="outline"
+																onclick={() => toggleTagEditing(doc.id)}
+															>
+																<XIcon class="h-4 w-4" />
+															</Button>
+														</div>
+														{#if orig.tags && orig.tags.length > 0}
+															<div class="flex flex-wrap gap-1">
+																{#each orig.tags as tag}
+																	<Badge variant="secondary" class="text-xs">
+																		{tag}
+																		<Button
+																			variant="ghost"
+																			size="icon"
+																			class="ml-1 h-4 w-4 p-0 hover:bg-destructive/10"
+																			onclick={() => removeTag(doc.id, tag)}
+																		>
+																			<X class="h-3 w-3" />
+																		</Button>
+																	</Badge>
+																{/each}
+															</div>
+														{/if}
+													</div>
+												{:else if orig.tags && orig.tags.length > 0}
+													<div class="flex flex-wrap gap-1">
+														{#each orig.tags as tag}
+															<Badge variant="secondary" class="text-xs">{tag}</Badge>
+														{/each}
+													</div>
+												{:else}
+													<div class="text-sm text-muted-foreground">None</div>
+												{/if}
+											</div>
+
 											{#if doc.error}
 												<div>
 													<div class="mb-1 text-sm font-medium text-destructive">Error</div>
 													<div class="text-sm text-destructive">{doc.error}</div>
 												</div>
 											{/if}
-											<div class="grid grid-cols-2 gap-4">
-												{#if doc.pages}
-													<div>
-														<div class="mb-1 text-sm font-medium text-muted-foreground">Pages</div>
-														<div class="text-sm">{doc.pages}</div>
-													</div>
-												{/if}
-												{#if doc.chunks}
-													<div>
-														<div class="mb-1 text-sm font-medium text-muted-foreground">Chunks</div>
-														<div class="text-sm">{doc.chunks}</div>
-													</div>
-												{/if}
-											</div>
 										</div>
 										<Button
 											variant="ghost"
