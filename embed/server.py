@@ -21,8 +21,8 @@ logger = logging.getLogger("embed")
 app = FastAPI(title="VeriStack Embedding Service")
 
 # Model names from environment
-EMBED_MODEL_NAME = os.getenv("MODEL_NAME", os.getenv("EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5"))
-RERANK_MODEL_NAME = os.getenv("RERANK_MODEL_NAME", "BAAI/bge-reranker-base")
+EMBED_MODEL_NAME = os.getenv("EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5")
+RERANK_MODEL_NAME = os.getenv("RERANKER_MODEL", "BAAI/bge-reranker-base")
 
 # Cache directory from environment (defaults to /cache/huggingface for Docker volume)
 # This ensures models are cached in the persistent volume

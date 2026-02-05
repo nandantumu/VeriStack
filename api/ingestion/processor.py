@@ -98,6 +98,17 @@ class IngestionProcessor:
             print(f"Warning: Could not get embedding dimension: {e}")
         return 384  # Default for bge-small-en-v1.5
 
+    def _update_progress(self, job: IngestionJob, stage: str, progress: float, current: int = None, total: int = None, message: str = None):
+        """Update job progress in database."""
+        job.progress = {
+            "stage": stage,
+            "progress": progress,
+            "current": current,
+            "total": total,
+            "message": message
+        }
+        self.db.commit()
+
     def _embed_texts(self, texts: list) -> list:
         """Get embeddings for a list of texts."""
         import asyncio
@@ -115,6 +126,35 @@ class IngestionProcessor:
             return asyncio.run(fetch())
         except Exception as e:
             raise Exception(f"Failed to get embeddings: {e}")
+
+    def _embed_texts_batch(self, texts: list, job: IngestionJob, total_chunks: int, start_index: int = 0) -> list:
+        """Get embeddings for texts in batches to show progress."""
+        import asyncio
+        
+        # Embed in batches of 10 for progress tracking
+        batch_size = 10
+        all_embeddings = []
+        
+        for i in range(0, len(texts), batch_size):
+            batch = texts[i:i + batch_size]
+            batch_embeddings = self._embed_texts(batch)
+            all_embeddings.extend(batch_embeddings)
+            
+            # Update progress
+            # i is the start index, len(batch) is items in this batch
+            # After this batch, we've processed i + len(batch) chunks (0-indexed)
+            chunks_processed = i + len(batch)
+            progress = 0.66 + (0.34 * (chunks_processed / total_chunks))  # Embedding is 66-100% of total
+            self._update_progress(
+                job, 
+                "embedding", 
+                progress, 
+                current=chunks_processed, 
+                total=total_chunks,
+                message=f"Embedding chunk {chunks_processed} of {total_chunks}"
+            )
+        
+        return all_embeddings
 
     def process_document(self, document_id: uuid.UUID) -> Dict:
         """
@@ -145,21 +185,41 @@ class IngestionProcessor:
         self.db.commit()
 
         try:
-            # Extract PDF
+            # Stage 1: Extract PDF with Docling
+            self._update_progress(job, "parsing", 0.0, message="Starting document parsing...")
             pdf_path = os.path.join(self.pdf_storage_path, document.file_path)
             extraction_result = self.extractor.extract(pdf_path)
 
             # Update document with page count
             document.page_count = extraction_result["page_count"]
             self.db.commit()
+            
+            # Update progress after parsing
+            self._update_progress(
+                job, 
+                "parsing", 
+                0.33, 
+                message=f"Parsed {extraction_result['page_count']} pages"
+            )
 
-            # Chunk text
+            # Stage 2: Chunk text
+            self._update_progress(job, "chunking", 0.33, message="Chunking document...")
             chunks = self.chunker.chunk(
                 extraction_result["text"], extraction_result["pages"]
             )
 
             if not chunks:
                 raise ValueError("No chunks created from document")
+            
+            # Update progress after chunking
+            self._update_progress(
+                job, 
+                "chunking", 
+                0.66, 
+                current=len(chunks),
+                total=len(chunks),
+                message=f"Created {len(chunks)} chunks"
+            )
 
             # Extract enriched content and map to chunks
             enriched_content = extraction_result.get("enriched", {})
@@ -193,9 +253,17 @@ class IngestionProcessor:
                     "pictures": chunk_pictures,
                 }
 
-            # Get embeddings for all chunks
+            # Stage 3: Get embeddings for chunks (with progress tracking)
+            self._update_progress(
+                job, 
+                "embedding", 
+                0.66, 
+                current=0,
+                total=len(chunks),
+                message=f"Starting embedding for {len(chunks)} chunks"
+            )
             chunk_texts = [chunk["text"] for chunk in chunks]
-            embeddings = self._embed_texts(chunk_texts)
+            embeddings = self._embed_texts_batch(chunk_texts, job, len(chunks))
 
             # Store chunks in metadata DB
             chunk_uuids = []
@@ -291,6 +359,14 @@ class IngestionProcessor:
             document.status = "indexed"
             job.status = "completed"
             job.completed_at = datetime.utcnow()
+            self._update_progress(
+                job, 
+                "completed", 
+                1.0, 
+                current=len(chunks),
+                total=len(chunks),
+                message=f"Successfully processed {len(chunks)} chunks"
+            )
             self.db.commit()
 
             return {"success": True, "chunks_created": len(chunks), "error": None}
@@ -300,6 +376,15 @@ class IngestionProcessor:
             document.status = "failed"
             job.status = "failed"
             job.error_message = str(e)
+            current_progress = 0.0
+            if job.progress and isinstance(job.progress, dict):
+                current_progress = job.progress.get("progress", 0.0)
+            job.progress = {
+                "stage": "failed",
+                "progress": current_progress,
+                "message": f"Processing failed: {str(e)}",
+                "error": str(e)
+            }
             self.db.commit()
 
             return {"success": False, "chunks_created": 0, "error": str(e)}

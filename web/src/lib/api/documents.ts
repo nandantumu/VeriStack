@@ -193,3 +193,32 @@ export async function removeDocumentTags(id: string | number, tags: string[]): P
         throw error;
     }
 }
+
+export interface ProgressInfo {
+    stage: string;
+    progress: number;
+    current?: number;
+    total?: number;
+    message?: string;
+    error?: string;
+}
+
+/**
+ * Get processing progress for a document
+ */
+export async function getDocumentProgress(id: string | number): Promise<ProgressInfo> {
+    try {
+        const response = await fetch(`${API_URL}/documents/${id}/progress`, {
+            signal: AbortSignal.timeout(5000)
+        });
+
+        if (!response.ok) {
+            throw new Error(`Failed to fetch progress: ${response.statusText}`);
+        }
+
+        return await response.json();
+    } catch (error) {
+        console.error('Error fetching progress:', error);
+        throw error;
+    }
+}

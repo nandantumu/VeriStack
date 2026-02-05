@@ -11,6 +11,7 @@
 		TableRow
 	} from '$lib/components/ui/table';
 	import { Badge } from '$lib/components/ui/badge';
+	import { Progress } from '$lib/components/ui/progress';
 	import {
 		X,
 		ChevronDown,
@@ -31,9 +32,11 @@
 		updateDocument,
 		addDocumentTags,
 		removeDocumentTags,
-		type Document
+		getDocumentProgress,
+		type Document,
+		type ProgressInfo
 	} from '$lib/api/documents';
-	import { onMount } from 'svelte';
+	import { onMount, onDestroy } from 'svelte';
 
 	interface DisplayDocument {
 		id: string | number;
@@ -79,6 +82,12 @@
 	let uploadError = $state<string | null>(null);
 	let isDragging = $state(false);
 	let fileInput: HTMLInputElement | null = null;
+
+	// Progress tracking state
+	let processingDocuments = $state<Map<string | number, ProgressInfo>>(new Map());
+	let progressPollIntervals = $state<Map<string | number, ReturnType<typeof setInterval>>>(
+		new Map()
+	);
 
 	// Transform API document to display format
 	function transformDocument(doc: Document): DisplayDocument {
@@ -131,6 +140,23 @@
 			const filters = searchQuery ? { search: searchQuery } : undefined;
 			const apiDocs = await getDocuments(filters);
 			documents = apiDocs.map(transformDocument);
+
+			// Start tracking progress for any pending or processing documents
+			for (const doc of apiDocs) {
+				if (doc.status === 'pending' || doc.status === 'processing') {
+					// Check if we're already tracking this document
+					if (!progressPollIntervals.has(doc.id)) {
+						console.log(
+							`Starting progress tracking for document ${doc.id} with status ${doc.status}`
+						);
+						// Initialize progress tracking
+						startProgressPolling(doc.id);
+					}
+				} else if (doc.status === 'indexed' || doc.status === 'failed') {
+					// Stop tracking completed/failed documents
+					stopProgressPolling(doc.id);
+				}
+			}
 		} catch (err) {
 			error = err instanceof Error ? err.message : 'Failed to load documents';
 			console.error('Error loading documents:', err);
@@ -168,6 +194,83 @@
 		}, 300);
 	}
 
+	// Progress polling
+	function startProgressPolling(documentId: string | number) {
+		// Clear any existing interval for this document
+		const existing = progressPollIntervals.get(documentId);
+		if (existing) {
+			clearInterval(existing);
+		}
+
+		// Fetch initial progress immediately
+		getDocumentProgress(documentId)
+			.then((progress) => {
+				console.log(`Initial progress for document ${documentId}:`, progress);
+				processingDocuments.set(documentId, progress);
+				// If already completed, don't start polling
+				if (
+					progress.stage === 'completed' ||
+					progress.stage === 'failed' ||
+					progress.stage === 'indexed'
+				) {
+					return;
+				}
+			})
+			.catch((err) => {
+				console.error(`Error fetching initial progress for document ${documentId}:`, err);
+				// Still set a pending state so user sees something
+				processingDocuments.set(documentId, {
+					stage: 'pending',
+					progress: 0.0,
+					message: 'Waiting to start processing'
+				});
+			});
+
+		// Start polling
+		const interval = setInterval(async () => {
+			try {
+				const progress = await getDocumentProgress(documentId);
+				console.log(`Progress update for document ${documentId}:`, progress);
+				// Use a new Map to trigger reactivity
+				const newMap = new Map(processingDocuments);
+				newMap.set(documentId, progress);
+				processingDocuments = newMap;
+
+				// Stop polling if completed or failed
+				if (
+					progress.stage === 'completed' ||
+					progress.stage === 'failed' ||
+					progress.stage === 'indexed'
+				) {
+					clearInterval(interval);
+					progressPollIntervals.delete(documentId);
+					// Reload documents to get updated status
+					await loadDocuments();
+					// Remove from processing after a delay
+					setTimeout(() => {
+						const updatedMap = new Map(processingDocuments);
+						updatedMap.delete(documentId);
+						processingDocuments = updatedMap;
+					}, 3000);
+				}
+			} catch (err) {
+				console.error(`Error fetching progress for document ${documentId}:`, err);
+				// Don't stop polling on error, might be temporary
+			}
+		}, 1000); // Poll every second
+
+		progressPollIntervals.set(documentId, interval);
+	}
+
+	function stopProgressPolling(documentId: string | number) {
+		const interval = progressPollIntervals.get(documentId);
+		if (interval) {
+			clearInterval(interval);
+			progressPollIntervals.delete(documentId);
+		}
+		processingDocuments.delete(documentId);
+	}
+
 	// Upload handlers
 	async function handleFileUpload(file: File) {
 		if (!file.name.toLowerCase().endsWith('.pdf')) {
@@ -179,7 +282,14 @@
 		uploadError = null;
 
 		try {
-			await uploadDocument(file);
+			const document = await uploadDocument(file);
+			// Start tracking progress
+			processingDocuments.set(document.id, {
+				stage: 'pending',
+				progress: 0.0,
+				message: 'Waiting to start processing'
+			});
+			startProgressPolling(document.id);
 			// Reload documents after successful upload
 			await loadDocuments();
 		} catch (err) {
@@ -327,6 +437,14 @@
 	onMount(() => {
 		loadDocuments();
 	});
+
+	// Cleanup intervals on unmount
+	onDestroy(() => {
+		for (const interval of progressPollIntervals.values()) {
+			clearInterval(interval);
+		}
+		progressPollIntervals.clear();
+	});
 </script>
 
 <div class="flex h-screen flex-col">
@@ -385,6 +503,52 @@
 					</div>
 				{/if}
 			</div>
+
+			<!-- Progress indicators for processing documents -->
+			{#if processingDocuments.size > 0}
+				<div class="space-y-2 px-4 pb-4">
+					{#each Array.from(processingDocuments.entries()) as [docId, progress]}
+						{@const stageLabels = {
+							parsing: 'Parsing document',
+							chunking: 'Chunking document',
+							embedding: 'Embedding chunks',
+							completed: 'Completed',
+							failed: 'Failed',
+							pending: 'Waiting to start'
+						}}
+						{@const stageLabel =
+							stageLabels[progress.stage as keyof typeof stageLabels] || progress.stage}
+						<div class="rounded-lg border bg-card p-3">
+							<div class="mb-2 flex items-center justify-between">
+								<span class="text-sm font-medium">{stageLabel}</span>
+								<span class="text-xs text-muted-foreground">
+									{Math.round(progress.progress * 100)}%
+									{#if progress.current !== undefined && progress.total !== undefined}
+										({progress.current}/{progress.total})
+									{/if}
+								</span>
+							</div>
+							<div class="mb-1">
+								<Progress
+									value={progress.progress * 100}
+									max={100}
+									class={progress.stage === 'failed'
+										? 'bg-destructive/20 [&_[data-slot="progress-indicator"]]:bg-destructive'
+										: progress.stage === 'completed'
+											? 'bg-green-500/20 [&_[data-slot="progress-indicator"]]:bg-green-500'
+											: ''}
+								/>
+							</div>
+							{#if progress.message}
+								<p class="text-xs text-muted-foreground">{progress.message}</p>
+							{/if}
+							{#if progress.error}
+								<p class="mt-1 text-xs text-destructive">{progress.error}</p>
+							{/if}
+						</div>
+					{/each}
+				</div>
+			{/if}
 		</div>
 	</div>
 
@@ -485,15 +649,23 @@
 							</TableCell>
 							<TableCell class="whitespace-nowrap">{doc.year}</TableCell>
 							<TableCell>
-								<Badge
-									variant={doc.statusRaw === 'failed'
-										? 'destructive'
-										: doc.statusRaw === 'pending'
-											? 'secondary'
-											: 'default'}
-								>
-									{doc.status}
-								</Badge>
+								{@const progress = processingDocuments.get(doc.id)}
+								{#if doc.statusRaw === 'pending' || doc.statusRaw === 'processing'}
+									<div class="w-24 space-y-1">
+										<Progress value={(progress?.progress ?? 0) * 100} max={100} class="h-1.5" />
+										<p class="truncate text-xs text-muted-foreground">
+											{progress
+												? `${Math.round(progress.progress * 100)}%`
+												: doc.statusRaw === 'pending'
+													? 'Pending'
+													: 'Processing...'}
+										</p>
+									</div>
+								{:else}
+									<Badge variant={doc.statusRaw === 'failed' ? 'destructive' : 'default'}>
+										{doc.status}
+									</Badge>
+								{/if}
 							</TableCell>
 						</TableRow>
 						{#if isExpanded}

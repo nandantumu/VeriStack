@@ -72,3 +72,12 @@ class ChatResponse(BaseModel):
 class HealthResponse(BaseModel):
     status: str
     services: dict
+
+
+class ProgressResponse(BaseModel):
+    stage: str  # "parsing", "chunking", "embedding", "completed", "failed"
+    progress: float  # 0.0 to 1.0
+    current: Optional[int] = None  # Current chunk/page number
+    total: Optional[int] = None  # Total chunks/pages
+    message: Optional[str] = None  # Human-readable message
+    error: Optional[str] = None  # Error message if failed

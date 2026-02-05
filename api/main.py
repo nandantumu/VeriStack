@@ -14,12 +14,14 @@ from typing import List, Optional
 
 from models.db_session import get_db
 from models.database import Document, IngestionJob
+import uuid
 from models.schemas import (
     DocumentResponse,
     ChatMessage,
     HealthResponse,
     DocumentUpdate,
-    TagUpdate
+    TagUpdate,
+    ProgressResponse
 )
 from rag.retriever import RAGRetriever
 from rag.llm_client import OllamaClient
@@ -166,6 +168,65 @@ async def get_document(document_id: uuid.UUID, db: Session = Depends(get_db)):
     if not document:
         raise HTTPException(status_code=404, detail="Document not found")
     return DocumentResponse.from_orm(document)
+
+
+@app.get("/documents/{document_id}/progress", response_model=ProgressResponse)
+async def get_document_progress(document_id: uuid.UUID, db: Session = Depends(get_db)):
+    """Get processing progress for a document."""
+    document = db.query(Document).filter(Document.id == document_id).first()
+    if not document:
+        raise HTTPException(status_code=404, detail="Document not found")
+    
+    # Get the latest job for this document
+    job = db.query(IngestionJob).filter(
+        IngestionJob.document_id == document_id
+    ).order_by(IngestionJob.created_at.desc()).first()
+    
+    if not job:
+        # No job yet, return pending status
+        return ProgressResponse(
+            stage="pending",
+            progress=0.0,
+            message="Waiting to start processing"
+        )
+    
+    # If job has progress data, return it
+    if job.progress and isinstance(job.progress, dict):
+        return ProgressResponse(
+            stage=job.progress.get("stage", "pending"),
+            progress=job.progress.get("progress", 0.0),
+            current=job.progress.get("current"),
+            total=job.progress.get("total"),
+            message=job.progress.get("message"),
+            error=job.error_message if job.status == "failed" else None
+        )
+    
+    # Fallback: derive from job status
+    if job.status == "completed":
+        return ProgressResponse(
+            stage="completed",
+            progress=1.0,
+            message="Processing completed"
+        )
+    elif job.status == "failed":
+        return ProgressResponse(
+            stage="failed",
+            progress=0.0,
+            message="Processing failed",
+            error=job.error_message
+        )
+    elif job.status == "processing":
+        return ProgressResponse(
+            stage="processing",
+            progress=0.5,
+            message="Processing in progress"
+        )
+    else:
+        return ProgressResponse(
+            stage="pending",
+            progress=0.0,
+            message="Waiting to start processing"
+        )
 
 
 @app.put("/documents/{document_id}", response_model=DocumentResponse)
