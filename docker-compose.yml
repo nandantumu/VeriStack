@@ -66,6 +66,8 @@ services:
     environment:
       # Persist Hugging Face model cache to volume (avoids re-download on restart)
       - HF_HOME=/cache/huggingface
+      - TRANSFORMERS_CACHE=/cache/huggingface
+      - SENTENCE_TRANSFORMERS_HOME=/cache/huggingface
     volumes:
       - embed_model_cache:/cache/huggingface
     deploy:

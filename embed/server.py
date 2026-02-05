@@ -24,6 +24,14 @@ app = FastAPI(title="VeriStack Embedding Service")
 EMBED_MODEL_NAME = os.getenv("MODEL_NAME", os.getenv("EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5"))
 RERANK_MODEL_NAME = os.getenv("RERANK_MODEL_NAME", "BAAI/bge-reranker-base")
 
+# Cache directory from environment (defaults to /cache/huggingface for Docker volume)
+# This ensures models are cached in the persistent volume
+CACHE_DIR = os.getenv("HF_HOME", os.getenv("TRANSFORMERS_CACHE", "/cache/huggingface"))
+
+# Ensure cache directory exists
+os.makedirs(CACHE_DIR, exist_ok=True)
+logger.info("Using cache directory: %s", CACHE_DIR)
+
 # Load models (lazy loading on first request)
 embed_model = None
 rerank_model = None
@@ -33,9 +41,10 @@ def get_embed_model():
     """Lazy load embedding model."""
     global embed_model
     if embed_model is None:
-        logger.info("Loading embedding model: %s", EMBED_MODEL_NAME)
+        logger.info("Loading embedding model: %s (cache_dir=%s)", EMBED_MODEL_NAME, CACHE_DIR)
         t0 = time.perf_counter()
-        embed_model = SentenceTransformer(EMBED_MODEL_NAME)
+        # Explicitly set cache_folder to ensure models are cached in the volume
+        embed_model = SentenceTransformer(EMBED_MODEL_NAME, cache_folder=CACHE_DIR)
         logger.info("Embedding model loaded in %.2fs", time.perf_counter() - t0)
     return embed_model
 
@@ -44,9 +53,16 @@ def get_rerank_model():
     """Lazy load reranking model."""
     global rerank_model
     if rerank_model is None:
-        logger.info("Loading reranking model: %s", RERANK_MODEL_NAME)
+        logger.info("Loading reranking model: %s (cache_dir=%s)", RERANK_MODEL_NAME, CACHE_DIR)
         t0 = time.perf_counter()
-        rerank_model = CrossEncoder(RERANK_MODEL_NAME)
+        # Explicitly set cache_folder to ensure models are cached in the volume
+        # CrossEncoder may not support cache_folder, so we rely on env vars as fallback
+        try:
+            rerank_model = CrossEncoder(RERANK_MODEL_NAME, cache_folder=CACHE_DIR)
+        except TypeError:
+            # If cache_folder is not supported, fall back to environment variables
+            logger.warning("CrossEncoder doesn't support cache_folder, using environment variables")
+            rerank_model = CrossEncoder(RERANK_MODEL_NAME)
         logger.info("Reranking model loaded in %.2fs", time.perf_counter() - t0)
     return rerank_model
 
