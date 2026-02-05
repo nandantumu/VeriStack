@@ -5,6 +5,13 @@ import { sveltekit } from '@sveltejs/kit/vite';
 
 export default defineConfig({
 	plugins: [tailwindcss(), sveltekit()],
+	server: {
+		host: '0.0.0.0', // Allow external connections (needed for Docker)
+		port: 8501,
+		watch: {
+			usePolling: true, // Enable polling for file changes (needed for Docker bind mounts)
+		},
+	},
 	test: {
 		expect: { requireAssertions: true },
 		projects: [

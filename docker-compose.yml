@@ -12,7 +12,7 @@ services:
     ports:
       - "5432:5432"
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U veristack"]
+      test: [ "CMD-SHELL", "pg_isready -U veristack" ]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -28,7 +28,7 @@ services:
     ports:
       - "6333:6333"
     healthcheck:
-      test: ["CMD-SHELL", "timeout 1 bash -c '</dev/tcp/localhost/6333' || exit 1"]
+      test: [ "CMD-SHELL", "timeout 1 bash -c '</dev/tcp/localhost/6333' || exit 1" ]
       interval: 5s
       timeout: 5s
       retries: 5
@@ -50,7 +50,7 @@ services:
           devices:
             - driver: nvidia
               count: all
-              capabilities: [gpu]
+              capabilities: [ gpu ]
     networks:
       - veristack
 
@@ -74,9 +74,9 @@ services:
           devices:
             - driver: nvidia
               count: all
-              capabilities: [gpu]
+              capabilities: [ gpu ]
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8080/health"]
+      test: [ "CMD", "curl", "-f", "http://localhost:8080/health" ]
       interval: 30s
       timeout: 10s
       start_period: 60s
@@ -103,7 +103,7 @@ services:
       embed:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8000/health"]
+      test: [ "CMD", "curl", "-f", "http://localhost:8000/health" ]
       interval: 30s
       timeout: 10s
       start_period: 5s
@@ -132,7 +132,7 @@ services:
           devices:
             - driver: nvidia
               count: all
-              capabilities: [gpu]
+              capabilities: [ gpu ]
     volumes:
       - pdf_storage:/data/pdfs
     depends_on:
@@ -145,7 +145,7 @@ services:
     networks:
       - veristack
 
-  # Streamlit Web UI
+  # SvelteKit Web UI
   web:
     build:
       context: ./web
@@ -154,128 +154,132 @@ services:
     ports:
       - "8501:8501"
     env_file: .env.example
+    volumes:
+      # Bind mount for live reload - changes to source code will be reflected immediately
+      - ./web:/app
+      # Exclude node_modules from bind mount to use container's installed dependencies
+      - /app/node_modules
     depends_on:
       api:
         condition: service_healthy
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:8501/_stcore/health"]
+      test: [ "CMD", "curl", "-f", "http://localhost:8501" ]
       interval: 30s
       timeout: 10s
-      start_period: 5s
+      start_period: 10s
       retries: 3
     networks:
       - veristack
-
   # --- Monitoring (optional): GPU/VRAM + aggregated logs dashboard ---
   # NVIDIA DCGM Exporter – GPU utilization and VRAM metrics (requires NVIDIA drivers + container toolkit)
-  dcgm-exporter:
-    image: nvidia/dcgm-exporter:4.4.2-4.7.1-ubuntu22.04
-    container_name: veristack_dcgm_exporter
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all
-              capabilities: [gpu]
-    cap_drop:
-      - ALL
-    cap_add:
-      - SYS_ADMIN
-    security_opt:
-      - no-new-privileges:false
-    restart: unless-stopped
-    networks:
-      - veristack
+  # dcgm-exporter:
+  #   image: nvidia/dcgm-exporter:4.4.2-4.7.1-ubuntu22.04
+  #   container_name: veristack_dcgm_exporter
+  #   deploy:
+  #     resources:
+  #       reservations:
+  #         devices:
+  #           - driver: nvidia
+  #             count: all
+  #             capabilities: [ gpu ]
+  #   cap_drop:
+  #     - ALL
+  #   cap_add:
+  #     - SYS_ADMIN
+  #   security_opt:
+  #     - no-new-privileges:false
+  #   restart: unless-stopped
+  #   networks:
+  #     - veristack
 
-  # Per-container GPU usage (nvidia-smi + Docker → container name)
-  gpu-container-exporter:
-    build:
-      context: ./monitoring/gpu-container-exporter
-      dockerfile: Dockerfile
-    container_name: veristack_gpu_container_exporter
-    pid: "host"
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-      - /proc:/host/proc:ro
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: all
-              capabilities: [gpu]
-    restart: unless-stopped
-    networks:
-      - veristack
+  # # Per-container GPU usage (nvidia-smi + Docker → container name)
+  # gpu-container-exporter:
+  #   build:
+  #     context: ./monitoring/gpu-container-exporter
+  #     dockerfile: Dockerfile
+  #   container_name: veristack_gpu_container_exporter
+  #   pid: "host"
+  #   volumes:
+  #     - /var/run/docker.sock:/var/run/docker.sock:ro
+  #     - /proc:/host/proc:ro
+  #   deploy:
+  #     resources:
+  #       reservations:
+  #         devices:
+  #           - driver: nvidia
+  #             count: all
+  #             capabilities: [ gpu ]
+  #   restart: unless-stopped
+  #   networks:
+  #     - veristack
 
-  # Prometheus – scrapes DCGM and per-container GPU exporter
-  prometheus:
-    image: prom/prometheus:latest
-    container_name: veristack_prometheus
-    command:
-      - --config.file=/etc/prometheus/prometheus.yml
-      - --storage.tsdb.path=/prometheus
-      - --web.enable-lifecycle
-    volumes:
-      - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
-      - prometheus_data:/prometheus
-    ports:
-      - "9091:9090"   # host 9091 to avoid conflict with other tools on 9090
-    restart: unless-stopped
-    networks:
-      - veristack
+  # # Prometheus – scrapes DCGM and per-container GPU exporter
+  # prometheus:
+  #   image: prom/prometheus:latest
+  #   container_name: veristack_prometheus
+  #   command:
+  #     - --config.file=/etc/prometheus/prometheus.yml
+  #     - --storage.tsdb.path=/prometheus
+  #     - --web.enable-lifecycle
+  #   volumes:
+  #     - ./monitoring/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+  #     - prometheus_data:/prometheus
+  #   ports:
+  #     - "9091:9090" # host 9091 to avoid conflict with other tools on 9090
+  #   restart: unless-stopped
+  #   networks:
+  #     - veristack
 
-  # Loki – log aggregation (receives from Promtail)
-  loki:
-    image: grafana/loki:latest
-    container_name: veristack_loki
-    command: -config.file=/etc/loki/loki-config.yml
-    volumes:
-      - ./monitoring/loki/loki-config.yml:/etc/loki/loki-config.yml:ro
-      - loki_data:/loki
-    ports:
-      - "3100:3100"
-    restart: unless-stopped
-    networks:
-      - veristack
+  # # Loki – log aggregation (receives from Promtail)
+  # loki:
+  #   image: grafana/loki:latest
+  #   container_name: veristack_loki
+  #   command: -config.file=/etc/loki/loki-config.yml
+  #   volumes:
+  #     - ./monitoring/loki/loki-config.yml:/etc/loki/loki-config.yml:ro
+  #     - loki_data:/loki
+  #   ports:
+  #     - "3100:3100"
+  #   restart: unless-stopped
+  #   networks:
+  #     - veristack
 
-  # Promtail – collects Docker container logs and sends to Loki (mount host Docker paths)
-  promtail:
-    image: grafana/promtail:latest
-    container_name: veristack_promtail
-    command: -config.file=/etc/promtail/promtail.yml
-    volumes:
-      - ./monitoring/promtail/promtail.yml:/etc/promtail/promtail.yml:ro
-      - /var/lib/docker/containers:/var/lib/docker/containers:ro
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-    restart: unless-stopped
-    depends_on:
-      - loki
-    networks:
-      - veristack
+  # # Promtail – collects Docker container logs and sends to Loki (mount host Docker paths)
+  # promtail:
+  #   image: grafana/promtail:latest
+  #   container_name: veristack_promtail
+  #   command: -config.file=/etc/promtail/promtail.yml
+  #   volumes:
+  #     - ./monitoring/promtail/promtail.yml:/etc/promtail/promtail.yml:ro
+  #     - /var/lib/docker/containers:/var/lib/docker/containers:ro
+  #     - /var/run/docker.sock:/var/run/docker.sock:ro
+  #   restart: unless-stopped
+  #   depends_on:
+  #     - loki
+  #   networks:
+  #     - veristack
 
-  # Grafana – dashboards for GPU/VRAM (Prometheus) and logs (Loki)
-  grafana:
-    image: grafana/grafana:latest
-    container_name: veristack_grafana
-    environment:
-      - GF_SECURITY_ADMIN_USER=admin
-      - GF_SECURITY_ADMIN_PASSWORD=admin
-      - GF_USERS_ALLOW_SIGN_UP=false
-      - GF_SERVER_ROOT_URL=http://localhost:3001
-      - GF_INSTALL_PLUGINS=grafana-piechart-panel
-    volumes:
-      - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
-      - grafana_data:/var/lib/grafana
-    ports:
-      - "3001:3000"   # host 3001 to avoid conflict with other tools on 3000
-    restart: unless-stopped
-    depends_on:
-      - prometheus
-      - loki
-    networks:
-      - veristack
+  # # Grafana – dashboards for GPU/VRAM (Prometheus) and logs (Loki)
+  # grafana:
+  #   image: grafana/grafana:latest
+  #   container_name: veristack_grafana
+  #   environment:
+  #     - GF_SECURITY_ADMIN_USER=admin
+  #     - GF_SECURITY_ADMIN_PASSWORD=admin
+  #     - GF_USERS_ALLOW_SIGN_UP=false
+  #     - GF_SERVER_ROOT_URL=http://localhost:3001
+  #     - GF_INSTALL_PLUGINS=grafana-piechart-panel
+  #   volumes:
+  #     - ./monitoring/grafana/provisioning:/etc/grafana/provisioning:ro
+  #     - grafana_data:/var/lib/grafana
+  #   ports:
+  #     - "3001:3000" # host 3001 to avoid conflict with other tools on 3000
+  #   restart: unless-stopped
+  #   depends_on:
+  #     - prometheus
+  #     - loki
+  #   networks:
+  #     - veristack
 
 volumes:
   pdf_storage:

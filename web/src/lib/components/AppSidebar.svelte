@@ -2,10 +2,11 @@
 	import * as Sidebar from '$lib/components/ui/sidebar';
 	import { page } from '$app/stores';
 	import { Circle } from '@lucide/svelte';
+	import { checkService, type ServiceStatus } from '$lib/api/health';
+	import { onMount } from 'svelte';
 
 	let currentPath = $derived($page.url.pathname);
 
-	// Status items - will be populated from /health endpoint in the future
 	type StatusType = 'healthy' | 'degraded' | 'unhealthy' | 'unknown';
 
 	interface StatusItem {
@@ -14,12 +15,60 @@
 	}
 
 	let statusItems = $state<StatusItem[]>([
-		{ name: 'Ollama', status: 'healthy' },
-		{ name: 'Postgres', status: 'healthy' },
-		{ name: 'Qdrant', status: 'healthy' },
-		{ name: 'Embed', status: 'healthy' },
-		{ name: 'API', status: 'healthy' }
+		{ name: 'Ollama', status: 'unknown' },
+		{ name: 'Postgres', status: 'unknown' },
+		{ name: 'Qdrant', status: 'unknown' },
+		{ name: 'Embed', status: 'unknown' },
+		{ name: 'API', status: 'unknown' }
 	]);
+
+	async function checkHealth() {
+		// Check all services directly in parallel
+		const [ollamaStatus, postgresStatus, qdrantStatus, embedStatus, apiStatus] = await Promise.all([
+			checkService('Ollama'),
+			checkService('Postgres'),
+			checkService('Qdrant'),
+			checkService('Embed'),
+			checkService('API')
+		]);
+
+		// Update all status items
+		statusItems = statusItems.map((item) => {
+			let serviceStatus: 'healthy' | 'unhealthy' | 'unknown' = 'unknown';
+
+			switch (item.name) {
+				case 'Ollama':
+					serviceStatus = ollamaStatus === 'healthy' ? 'healthy' : 'unhealthy';
+					break;
+				case 'Postgres':
+					serviceStatus = postgresStatus === 'healthy' ? 'healthy' : 'unhealthy';
+					break;
+				case 'Qdrant':
+					serviceStatus = qdrantStatus === 'healthy' ? 'healthy' : 'unhealthy';
+					break;
+				case 'Embed':
+					serviceStatus = embedStatus === 'healthy' ? 'healthy' : 'unhealthy';
+					break;
+				case 'API':
+					serviceStatus = apiStatus === 'healthy' ? 'healthy' : 'unhealthy';
+					break;
+			}
+
+			return { ...item, status: serviceStatus };
+		});
+	}
+
+	onMount(() => {
+		// Initial health check
+		checkHealth();
+
+		// Poll health endpoint every 10 seconds
+		const interval = setInterval(checkHealth, 10000);
+
+		return () => {
+			clearInterval(interval);
+		};
+	});
 
 	function getStatusColor(status: StatusType): string {
 		switch (status) {
