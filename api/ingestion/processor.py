@@ -2,6 +2,7 @@
 
 import os
 import uuid
+import threading
 from datetime import datetime
 from typing import Dict, Optional
 from sqlalchemy.orm import Session
@@ -30,6 +31,9 @@ class IngestionProcessor:
         self.embed_url = embed_url
         self.pdf_storage_path = pdf_storage_path
         self.collection_name = collection_name
+        self._progress_lock = (
+            threading.Lock()
+        )  # Protect database updates from parallel threads
 
         # Configure extractor with environment variables
         enable_code = os.getenv("ENABLE_CODE_ENRICHMENT", "true").lower() == "true"
@@ -109,16 +113,17 @@ class IngestionProcessor:
         message: Optional[str] = None,
     ):
         """Update job progress + heartbeat in database."""
-        job.progress = {
-            "stage": stage,
-            "progress": progress,
-            "current": current,
-            "total": total,
-            "message": message,
-        }
-        # Heartbeat: lets the worker detect crashes and requeue stale jobs
-        job.heartbeat_at = datetime.utcnow()
-        self.db.commit()
+        with self._progress_lock:
+            job.progress = {
+                "stage": stage,
+                "progress": progress,
+                "current": current,
+                "total": total,
+                "message": message,
+            }
+            # Heartbeat: lets the worker detect crashes and requeue stale jobs
+            job.heartbeat_at = datetime.utcnow()
+            self.db.commit()
 
     def _embed_texts(self, texts: list) -> list:
         """Get embeddings for a list of texts."""

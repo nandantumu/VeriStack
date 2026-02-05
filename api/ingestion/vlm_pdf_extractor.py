@@ -5,6 +5,7 @@ import os
 import gc
 import subprocess
 import tempfile
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Callable
 
@@ -200,16 +201,89 @@ class VLMPDFExtractor:
 
         _log.info("Starting VLM PDF parsing: %s", path.name)
         page_count = _get_pdf_page_count(path)
-        
+
         if page_count is None or page_count <= 0:
             _log.info("Parsing PDF %s (VLM pipeline, page count unknown)", path.name)
             return self._extract_full(path, on_page_progress=on_page_progress)
-        
-        _log.info("Parsing PDF %s: %d pages (VLM pipeline, chunk size %d)", 
-                  path.name, page_count, _VLM_CHUNK_SIZE)
-        
+
+        _log.info(
+            "Parsing PDF %s: %d pages (VLM pipeline, chunk size %d)",
+            path.name,
+            page_count,
+            _VLM_CHUNK_SIZE,
+        )
+
         # Use chunked processing for progress updates
-        return self._extract_chunked(path, page_count, on_page_progress=on_page_progress)
+        return self._extract_chunked(
+            path, page_count, on_page_progress=on_page_progress
+        )
+
+    def _process_chunk(
+        self,
+        chunk_path: Path,
+        chunk_start: int,
+        chunk_end: int,
+        chunk_index: int,
+        num_chunks: int,
+        pdf_name: str,
+        on_page_progress: OnPageProgress | None = None,
+        page_count: int = 0,
+    ) -> tuple[int, list[dict[str, Any]], list[str]] | None:
+        """Process a single PDF chunk and return (chunk_start, pages, text_parts).
+
+        Returns None if conversion fails.
+        """
+        _log.info(
+            "VLM processing chunk %d/%d (pages %d-%d): %s",
+            chunk_index,
+            num_chunks,
+            chunk_start,
+            chunk_end,
+            pdf_name,
+        )
+
+        result = self._converter.convert(chunk_path, raises_on_error=False)
+
+        if result.status != ConversionStatus.SUCCESS:
+            _log.warning(
+                "Chunk %d-%d conversion failed (status=%s)",
+                chunk_start,
+                chunk_end,
+                result.status,
+            )
+            return None
+
+        doc = result.document
+        chunk_pages: list[dict[str, Any]] = []
+        chunk_texts: list[str] = []
+
+        # Chunk PDF has pages 1..(chunk_end - chunk_start + 1) in Docling
+        for local_one_based in range(1, chunk_end - chunk_start + 2):
+            page_one_indexed = chunk_start + (local_one_based - 1)
+            try:
+                page_text = doc.export_to_markdown(page_no=local_one_based)
+            except Exception:
+                page_text = ""
+
+            # Store page data without char positions (will be computed during aggregation)
+            chunk_pages.append(
+                {
+                    "page_num": page_one_indexed,
+                    "text": page_text,
+                }
+            )
+            chunk_texts.append(page_text)
+
+            # Fire progress callback immediately after each page is processed
+            if on_page_progress is not None and page_count > 0:
+                on_page_progress(page_one_indexed, page_count)
+
+        # Clean up GPU memory after each chunk
+        gc.collect()
+        if torch is not None and torch.cuda.is_available():
+            torch.cuda.empty_cache()
+
+        return (chunk_start, chunk_pages, chunk_texts)
 
     def _extract_chunked(
         self,
@@ -218,86 +292,111 @@ class VLMPDFExtractor:
         on_page_progress: OnPageProgress | None = None,
     ) -> dict:
         """Convert PDF in chunks with progress updates.
-        
-        Splits the PDF into chunks, processes each independently, and combines results.
+
+        Splits the PDF into chunks, processes up to 4 in parallel, and combines results.
         """
         chunk_size = _VLM_CHUNK_SIZE
         chunk_files = _split_pdf_into_chunks(path, page_count, chunk_size)
-        
+
         if not chunk_files:
-            _log.warning("PDF chunk splitting failed, falling back to full-document conversion")
+            _log.warning(
+                "PDF chunk splitting failed, falling back to full-document conversion"
+            )
             return self._extract_full(path, on_page_progress=on_page_progress)
-        
+
         num_chunks = len(chunk_files)
-        _log.info("Split %s into %d chunk(s) for VLM processing", path.name, num_chunks)
-        
-        all_pages: list[dict] = []
-        full_parts: list[str] = []
-        current_char = 0
-        
+        _log.info(
+            "Split %s into %d chunk(s) for parallel VLM processing (max 4 concurrent)",
+            path.name,
+            num_chunks,
+        )
+
+        # Process chunks in parallel with up to 4 workers
+        chunk_results: dict[int, tuple[list[dict[str, Any]], list[str]]] = {}
+
         try:
-            for chunk_index, (chunk_path, chunk_start, chunk_end) in enumerate(
-                chunk_files, start=1
-            ):
-                _log.info(
-                    "VLM processing chunk %d/%d (pages %d-%d): %s",
-                    chunk_index,
-                    num_chunks,
-                    chunk_start,
-                    chunk_end,
-                    path.name,
-                )
-                
-                result = self._converter.convert(chunk_path, raises_on_error=False)
-                
-                if result.status != ConversionStatus.SUCCESS:
-                    _log.warning(
-                        "Chunk %d-%d conversion failed (status=%s), falling back to full-document",
+            with ThreadPoolExecutor(max_workers=4) as executor:
+                # Submit all chunk processing tasks
+                future_to_chunk = {
+                    executor.submit(
+                        self._process_chunk,
+                        chunk_path,
                         chunk_start,
                         chunk_end,
-                        result.status,
+                        chunk_index,
+                        num_chunks,
+                        path.name,
+                        on_page_progress,  # Pass callback to worker
+                        page_count,  # Pass total page count
+                    ): (chunk_start, chunk_path)
+                    for chunk_index, (chunk_path, chunk_start, chunk_end) in enumerate(
+                        chunk_files, start=1
                     )
-                    for cp, _, _ in chunk_files:
-                        cp.unlink(missing_ok=True)
-                    return self._extract_full(path, on_page_progress=on_page_progress)
-                
-                doc = result.document
-                # Chunk PDF has pages 1..(chunk_end - chunk_start + 1) in Docling
-                for local_one_based in range(1, chunk_end - chunk_start + 2):
-                    page_one_indexed = chunk_start + (local_one_based - 1)
+                }
+
+                # Collect results as they complete
+                for future in as_completed(future_to_chunk):
+                    chunk_start, chunk_path = future_to_chunk[future]
                     try:
-                        page_text = doc.export_to_markdown(page_no=local_one_based)
-                    except Exception:
-                        page_text = ""
-                    
+                        result = future.result()
+                        if result is None:
+                            # Chunk conversion failed
+                            _log.warning(
+                                "Chunk starting at page %d failed, falling back to full-document",
+                                chunk_start,
+                            )
+                            for cp, _, _ in chunk_files:
+                                cp.unlink(missing_ok=True)
+                            return self._extract_full(
+                                path, on_page_progress=on_page_progress
+                            )
+
+                        _, pages, texts = result
+                        chunk_results[chunk_start] = (pages, texts)
+                        # Progress callbacks already fired in _process_chunk
+
+                    except Exception as e:
+                        _log.warning(
+                            "Exception processing chunk at page %d: %s, falling back to full-document",
+                            chunk_start,
+                            e,
+                        )
+                        for cp, _, _ in chunk_files:
+                            cp.unlink(missing_ok=True)
+                        return self._extract_full(
+                            path, on_page_progress=on_page_progress
+                        )
+
+            # Aggregate results in correct page order
+            all_pages: list[dict] = []
+            full_parts: list[str] = []
+            current_char = 0
+
+            # Sort by chunk_start to ensure correct page order
+            for chunk_start in sorted(chunk_results.keys()):
+                pages, texts = chunk_results[chunk_start]
+                for page_data, page_text in zip(pages, texts):
+                    page_num = page_data["page_num"]
                     start = current_char
                     end = current_char + len(page_text)
                     all_pages.append(
                         {
-                            "page_num": page_one_indexed,
+                            "page_num": page_num,
                             "text": page_text,
                             "start_char": start,
                             "end_char": end,
                         }
                     )
                     full_parts.append(page_text)
-                    current_char = end + (2 if page_one_indexed < page_count else 0)
-                    
-                    if on_page_progress is not None:
-                        on_page_progress(page_one_indexed, page_count)
-                
-                # Clean up GPU memory after each chunk
-                gc.collect()
-                if torch is not None and torch.cuda.is_available():
-                    torch.cuda.empty_cache()
-        
+                    current_char = end + (2 if page_num < page_count else 0)
+
         finally:
             for chunk_path, _, _ in chunk_files:
                 try:
                     chunk_path.unlink(missing_ok=True)
                 except OSError:
                     pass
-        
+
         full_text = "\n\n".join(full_parts)
         _log.info("VLM parsing complete: %s (%d pages)", path.name, page_count)
         return {
@@ -312,7 +411,7 @@ class VLMPDFExtractor:
         on_page_progress: OnPageProgress | None = None,
     ) -> dict:
         """Convert the full PDF using VLM pipeline (fallback when chunking unavailable).
-        
+
         Note: Progress callback will only fire after conversion completes.
         """
         _log.info("VLM parsing (full-document mode): %s", path.name)
