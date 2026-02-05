@@ -104,6 +104,7 @@
 <Sidebar.Root>
 	<Sidebar.Header>
 		<div class="flex items-center gap-2 px-2 py-4">
+			<Sidebar.Trigger class="md:hidden" />
 			<Circle class="h-5 w-5" />
 			<span class="font-semibold">VeriStack</span>
 		</div>
@@ -144,4 +145,5 @@
 			</div>
 		</Sidebar.Group>
 	</Sidebar.Footer>
+	<Sidebar.Rail />
 </Sidebar.Root>

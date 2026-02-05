@@ -3,7 +3,7 @@
 import os
 import uuid
 from datetime import datetime
-from typing import Dict
+from typing import Dict, Optional
 from sqlalchemy.orm import Session
 from qdrant_client import QdrantClient
 from qdrant_client.models import Distance, VectorParams, PointStruct
@@ -52,8 +52,8 @@ class IngestionProcessor:
             picture_images_scale=picture_scale,
         )
 
-        chunk_size = int(os.getenv("CHUNK_SIZE_TOKENS", "2048"))
-        chunk_overlap = int(os.getenv("CHUNK_OVERLAP_TOKENS", "512"))
+        chunk_size = int(os.getenv("CHUNK_SIZE_TOKENS", "1024"))
+        chunk_overlap = int(os.getenv("CHUNK_OVERLAP_TOKENS", "256"))
         self.chunker = Chunker(chunk_size=chunk_size, overlap=chunk_overlap)
 
         # Ensure collection exists
@@ -98,8 +98,16 @@ class IngestionProcessor:
             print(f"Warning: Could not get embedding dimension: {e}")
         return 384  # Default for bge-small-en-v1.5
 
-    def _update_progress(self, job: IngestionJob, stage: str, progress: float, current: int = None, total: int = None, message: str = None):
-        """Update job progress in database."""
+    def _update_progress(
+        self,
+        job: IngestionJob,
+        stage: str,
+        progress: float,
+        current: Optional[int] = None,
+        total: Optional[int] = None,
+        message: Optional[str] = None,
+    ):
+        """Update job progress + heartbeat in database."""
         job.progress = {
             "stage": stage,
             "progress": progress,
@@ -107,6 +115,8 @@ class IngestionProcessor:
             "total": total,
             "message": message
         }
+        # Heartbeat: lets the worker detect crashes and requeue stale jobs
+        job.heartbeat_at = datetime.utcnow()
         self.db.commit()
 
     def _embed_texts(self, texts: list) -> list:
@@ -180,8 +190,10 @@ class IngestionProcessor:
             self.db.add(job)
             self.db.commit()
 
+        # Worker claims jobs by setting status/attempts/heartbeat; keep this as a safe fallback
         job.status = "processing"
-        job.started_at = datetime.utcnow()
+        job.started_at = job.started_at or datetime.utcnow()
+        job.heartbeat_at = datetime.utcnow()
         self.db.commit()
 
         try:

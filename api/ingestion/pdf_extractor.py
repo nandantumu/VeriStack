@@ -1,12 +1,14 @@
 """PDF text extraction using Docling."""
 
 import logging
+import os
 from pathlib import Path
 from typing import Any
 
+from docling.datamodel.accelerator_options import AcceleratorDevice, AcceleratorOptions
 from docling.datamodel.base_models import InputFormat
 from docling.datamodel.pipeline_options import (
-    PdfPipelineOptions,
+    ThreadedPdfPipelineOptions,
     granite_picture_description,
 )
 from docling.document_converter import DocumentConverter, PdfFormatOption
@@ -36,6 +38,8 @@ class PDFExtractor:
         enable_picture_classification: bool = True,
         enable_picture_description: bool = True,
         picture_images_scale: float = 2.0,
+        accelerator_device: str | None = None,
+        batch_size: int | None = None,
     ):
         """Initialize the PDF extractor with optional enrichments.
 
@@ -45,8 +49,27 @@ class PDFExtractor:
             enable_picture_classification: Classify pictures (diagram, chart, etc.).
             enable_picture_description: Generate picture descriptions (requires VLM).
             picture_images_scale: Scale factor for picture image generation.
+            accelerator_device: Docling accelerator device ("cuda", "auto", "cpu", ...). Defaults to env DOCLING_ACCELERATOR_DEVICE or "cuda".
+            batch_size: Threaded pipeline batch size for OCR/layout/table. Defaults to env DOCLING_THREAD_BATCH_SIZE or 8.
         """
-        pipeline_options = PdfPipelineOptions(
+        accelerator_device = (
+            accelerator_device
+            or os.getenv("DOCLING_ACCELERATOR_DEVICE", "cuda")
+        )
+        batch_size = batch_size or int(os.getenv("DOCLING_THREAD_BATCH_SIZE", "8"))
+
+        device_enum = AcceleratorDevice.AUTO
+        try:
+            device_enum = AcceleratorDevice(accelerator_device.lower())
+        except Exception:
+            _log.warning(
+                "Unknown DOCLING_ACCELERATOR_DEVICE=%r; falling back to 'auto'",
+                accelerator_device,
+            )
+            device_enum = AcceleratorDevice.AUTO
+
+        pipeline_options = ThreadedPdfPipelineOptions(
+            accelerator_options=AcceleratorOptions(device=device_enum),
             do_table_structure=False,
             do_ocr=False,
             do_code_enrichment=enable_code_enrichment,
@@ -55,6 +78,10 @@ class PDFExtractor:
             do_picture_description=enable_picture_description,
             generate_picture_images=enable_picture_description,
             images_scale=picture_images_scale,
+            # GPU batching knobs (even if OCR is disabled, layout stage benefits)
+            ocr_batch_size=batch_size,
+            layout_batch_size=batch_size,
+            table_batch_size=batch_size,
         )
         if enable_picture_description and granite_picture_description is not None:
             pipeline_options.picture_description_options = granite_picture_description

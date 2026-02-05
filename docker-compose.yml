@@ -126,6 +126,9 @@ services:
       - CHUNK_OVERLAP_TOKENS=50
       - ENABLE_PICTURE_CLASSIFICATION=false
       - ENABLE_PICTURE_DESCRIPTION=false
+      # Docling GPU acceleration + batching (see: https://docling-project.github.io/docling/usage/gpu/)
+      - DOCLING_ACCELERATOR_DEVICE=cuda
+      - DOCLING_THREAD_BATCH_SIZE=8
       - WORKER_POLL_INTERVAL=5
       - WORKER_MAX_RETRIES=3
     deploy:

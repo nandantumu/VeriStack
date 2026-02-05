@@ -100,10 +100,13 @@ class IngestionJob(Base):
     id = Column(GUID(), primary_key=True, default=uuid4)
     document_id = Column(GUID(), ForeignKey("documents.id", ondelete="CASCADE"), nullable=False)
     status = Column(String(50), nullable=False, default="pending")
+    attempts = Column(Integer, nullable=False, default=0)
+    max_attempts = Column(Integer, nullable=False, default=3)
     error_message = Column(Text)
     progress = Column(JSONBCompat)  # Store progress info: {"stage": str, "progress": float, "current": int, "total": int, "message": str}
     created_at = Column(DateTime(timezone=True), server_default=func.now())
     started_at = Column(DateTime(timezone=True))
+    heartbeat_at = Column(DateTime(timezone=True))
     completed_at = Column(DateTime(timezone=True))
 
     document = relationship("Document", back_populates="jobs")

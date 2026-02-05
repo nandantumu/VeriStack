@@ -138,7 +138,11 @@ async def rerank(request: RerankRequest):
         model = get_rerank_model()
         pairs = [[request.query, passage] for passage in request.passages]
         t0 = time.perf_counter()
-        scores = model.predict(pairs)
+        # Some models (including certain Qwen rerankers) do not define a padding token,
+        # which causes a runtime error for batch sizes > 1 inside the HF layers.
+        # Force batch_size=1 here to avoid that error; this is typically fast enough
+        # for the small top_k values we use.
+        scores = model.predict(pairs, batch_size=1)
         elapsed = time.perf_counter() - t0
         top_k = min(request.top_k, len(request.passages))
         top_indices = np.argsort(scores)[::-1][:top_k]

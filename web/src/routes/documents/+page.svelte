@@ -84,10 +84,19 @@
 	let fileInput: HTMLInputElement | null = null;
 
 	// Progress tracking state
-	let processingDocuments = $state<Map<string | number, ProgressInfo>>(new Map());
+	type ProcessingState = ProgressInfo;
+	let processingDocuments = $state<Map<string | number, ProcessingState>>(new Map());
 	let progressPollIntervals = $state<Map<string | number, ReturnType<typeof setInterval>>>(
 		new Map()
 	);
+
+	function upsertProcessingDocument(documentId: string | number, update: Partial<ProcessingState>) {
+		const existing = processingDocuments.get(documentId) ?? {};
+		const merged = { ...existing, ...update } as ProcessingState;
+		const newMap = new Map(processingDocuments);
+		newMap.set(documentId, merged);
+		processingDocuments = newMap;
+	}
 
 	// Transform API document to display format
 	function transformDocument(doc: Document): DisplayDocument {
@@ -146,9 +155,6 @@
 				if (doc.status === 'pending' || doc.status === 'processing') {
 					// Check if we're already tracking this document
 					if (!progressPollIntervals.has(doc.id)) {
-						console.log(
-							`Starting progress tracking for document ${doc.id} with status ${doc.status}`
-						);
 						// Initialize progress tracking
 						startProgressPolling(doc.id);
 					}
@@ -205,8 +211,7 @@
 		// Fetch initial progress immediately
 		getDocumentProgress(documentId)
 			.then((progress) => {
-				console.log(`Initial progress for document ${documentId}:`, progress);
-				processingDocuments.set(documentId, progress);
+				upsertProcessingDocument(documentId, progress);
 				// If already completed, don't start polling
 				if (
 					progress.stage === 'completed' ||
@@ -219,7 +224,7 @@
 			.catch((err) => {
 				console.error(`Error fetching initial progress for document ${documentId}:`, err);
 				// Still set a pending state so user sees something
-				processingDocuments.set(documentId, {
+				upsertProcessingDocument(documentId, {
 					stage: 'pending',
 					progress: 0.0,
 					message: 'Waiting to start processing'
@@ -229,12 +234,21 @@
 		// Start polling
 		const interval = setInterval(async () => {
 			try {
+				// If the document is no longer pending/processing, stop polling.
+				// This avoids extra API calls once the status is already finalized.
+				const doc = documents.find((d) => d.id === documentId);
+				if (doc && doc.statusRaw !== 'pending' && doc.statusRaw !== 'processing') {
+					clearInterval(interval);
+					progressPollIntervals.delete(documentId);
+
+					const updatedMap = new Map(processingDocuments);
+					updatedMap.delete(documentId);
+					processingDocuments = updatedMap;
+					return;
+				}
+
 				const progress = await getDocumentProgress(documentId);
-				console.log(`Progress update for document ${documentId}:`, progress);
-				// Use a new Map to trigger reactivity
-				const newMap = new Map(processingDocuments);
-				newMap.set(documentId, progress);
-				processingDocuments = newMap;
+				upsertProcessingDocument(documentId, progress);
 
 				// Stop polling if completed or failed
 				if (
@@ -283,11 +297,14 @@
 
 		try {
 			const document = await uploadDocument(file);
+			const displayTitle = document.title || document.filename || file.name;
 			// Start tracking progress
-			processingDocuments.set(document.id, {
+			upsertProcessingDocument(document.id, {
 				stage: 'pending',
 				progress: 0.0,
-				message: 'Waiting to start processing'
+				message: 'Waiting to start processing',
+				filename: document.filename || file.name,
+				title: displayTitle
 			});
 			startProgressPolling(document.id);
 			// Reload documents after successful upload
@@ -518,7 +535,21 @@
 						}}
 						{@const stageLabel =
 							stageLabels[progress.stage as keyof typeof stageLabels] || progress.stage}
+						{@const linkedDoc = documents.find((d) => d.id === docId)}
+						{@const displayName =
+							progress.title ||
+							progress.filename ||
+							linkedDoc?.title ||
+							linkedDoc?.original.filename ||
+							`Document ${docId}`}
 						<div class="rounded-lg border bg-card p-3">
+							{#if displayName}
+								<div class="mb-1 flex items-center justify-between gap-2">
+									<span class="truncate text-sm font-semibold" title={displayName}>
+										{displayName}
+									</span>
+								</div>
+							{/if}
 							<div class="mb-2 flex items-center justify-between">
 								<span class="text-sm font-medium">{stageLabel}</span>
 								<span class="text-xs text-muted-foreground">
@@ -651,15 +682,25 @@
 							<TableCell>
 								{@const progress = processingDocuments.get(doc.id)}
 								{#if doc.statusRaw === 'pending' || doc.statusRaw === 'processing'}
-									<div class="w-24 space-y-1">
+									<div class="w-32 space-y-1">
+										<div
+											class="flex items-center justify-between text-[11px] text-muted-foreground"
+										>
+											<span>
+												{#if progress?.stage}
+													{progress.stage.charAt(0).toUpperCase() + progress.stage.slice(1)}
+												{:else}
+													Queued
+												{/if}
+											</span>
+											<span>
+												{progress ? `${Math.round(progress.progress * 100)}%` : '…'}
+											</span>
+										</div>
 										<Progress value={(progress?.progress ?? 0) * 100} max={100} class="h-1.5" />
-										<p class="truncate text-xs text-muted-foreground">
-											{progress
-												? `${Math.round(progress.progress * 100)}%`
-												: doc.statusRaw === 'pending'
-													? 'Pending'
-													: 'Processing...'}
-										</p>
+										{#if progress?.message}
+											<p class="truncate text-[11px] text-muted-foreground">{progress.message}</p>
+										{/if}
 									</div>
 								{:else}
 									<Badge variant={doc.statusRaw === 'failed' ? 'destructive' : 'default'}>

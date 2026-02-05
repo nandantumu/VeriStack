@@ -201,6 +201,8 @@ export interface ProgressInfo {
     total?: number;
     message?: string;
     error?: string;
+    filename?: string;
+    title?: string;
 }
 
 /**
