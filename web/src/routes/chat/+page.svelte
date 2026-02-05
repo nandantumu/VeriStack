@@ -104,8 +104,14 @@
 			}
 		];
 
+		// Extract conversation history for context (role and content only, excluding metadata)
+		const conversationHistory = messages.slice(0, -1).map((msg) => ({
+			role: msg.role,
+			content: msg.content
+		}));
+
 		try {
-			for await (const [eventType, content] of chatStream(query, agenticRAG)) {
+			for await (const [eventType, content] of chatStream(query, agenticRAG, conversationHistory)) {
 				if (eventType === 'response') {
 					currentResponse += content as string;
 				} else if (eventType === 'thinking') {

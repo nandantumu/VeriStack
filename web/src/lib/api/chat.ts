@@ -20,15 +20,22 @@ export type ChatEventType =
 
 export type ChatEvent = [ChatEventType, string | object];
 
+export interface ConversationMessage {
+	role: 'user' | 'assistant';
+	content: string;
+}
+
 /**
  * Stream chat response from the API
  * @param query - User's query message
  * @param agentic - Whether to use agentic RAG mode
+ * @param conversationHistory - Previous conversation messages for context
  * @returns Async generator yielding event tuples (type, content)
  */
 export async function* chatStream(
 	query: string,
-	agentic: boolean = false
+	agentic: boolean = false,
+	conversationHistory?: ConversationMessage[]
 ): AsyncGenerator<ChatEvent, void, unknown> {
 	if (!query.trim()) {
 		yield ['error', 'Query cannot be empty'];
@@ -43,7 +50,10 @@ export async function* chatStream(
 			headers: {
 				'Content-Type': 'application/json'
 			},
-			body: JSON.stringify({ message: query }),
+			body: JSON.stringify({
+				message: query,
+				conversation_history: conversationHistory
+			}),
 			signal: AbortSignal.timeout(300000) // 5 minute timeout
 		});
 
@@ -136,15 +146,15 @@ export async function* chatStream(
 				}
 
 				buffer += decoder.decode(value, { stream: true });
-				
+
 				// Process complete lines (delimited by \n)
 				// We need to preserve newlines in response content while still detecting JSON events
 				let newlineIndex = buffer.indexOf('\n');
-				
+
 				while (newlineIndex !== -1) {
 					const line = buffer.substring(0, newlineIndex);
 					buffer = buffer.substring(newlineIndex + 1); // Remove the line and the newline
-					
+
 					// Try to parse as JSON event
 					const jsonEvent = tryParseJsonEvent(line);
 					if (jsonEvent) {
@@ -155,7 +165,7 @@ export async function* chatStream(
 						// Empty lines are important for markdown formatting, so don't skip them
 						yield ['response', line + '\n'];
 					}
-					
+
 					newlineIndex = buffer.indexOf('\n');
 				}
 			}

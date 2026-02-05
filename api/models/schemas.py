@@ -61,6 +61,9 @@ class ChunkResponse(BaseModel):
 class ChatMessage(BaseModel):
     message: str
     conversation_id: Optional[str] = None
+    conversation_history: Optional[List[dict]] = (
+        None  # [{"role": "user"|"assistant", "content": "..."}]
+    )
 
 
 class ChatResponse(BaseModel):
