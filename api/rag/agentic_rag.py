@@ -214,7 +214,7 @@ When referencing information, mention which document and pages it came from."""
         full_response = ""
         async for content_type, content in self.llm_client.stream_chat(
             messages=messages,
-            system_prompt="You are a helpful assistant that answers questions based on document context."
+            system_prompt="You are a helpful assistant that answers questions based on document context. Please use markdown formatting for the answer."
         ):
             if content_type == "response":
                 full_response += content
@@ -365,7 +365,7 @@ When referencing information, mention which document and pages it came from."""
         
         async for content_type, content in self.llm_client.stream_chat(
             messages=messages,
-            system_prompt="You are a helpful assistant that answers questions based on document context."
+            system_prompt="You are a helpful assistant that answers questions based on document context. Please use markdown formatting for the answer."
         ):
             if content_type == "thinking":
                 yield ("thinking", content)

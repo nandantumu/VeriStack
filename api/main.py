@@ -467,7 +467,7 @@ async def chat(message: ChatMessage):
     # Build system prompt
     system_prompt = """You are a helpful assistant that answers questions based on the provided document context.
 Use the information from the documents to answer the user's question. If the information is not in the provided context, say so.
-When referencing information, mention which document and pages it came from."""
+When referencing information, mention which document and pages it came from. Please use markdown formatting for the answer."""
     
     # Build user message with context
     user_message = f"""Context from documents:
@@ -528,7 +528,7 @@ async def chat_stream(message: ChatMessage):
     # Build system prompt
     system_prompt = """You are a helpful assistant that answers questions based on the provided document context.
 Use the information from the documents to answer the user's question. If the information is not in the provided context, say so.
-When referencing information, mention which document and pages it came from."""
+When referencing information, mention which document and pages it came from. Please use markdown formatting for the answer."""
     
     # Build user message with context
     user_message = f"""Context from documents:
@@ -635,7 +635,7 @@ async def chat_agentic(message: ChatMessage):
         
         # Send sources at the end
         if sources:
-            sources_json = json.dumps({"type": "sources", "sources": sources}) + "\n"
+            sources_json = json.dumps({"sources": sources}) + "\n"
             yield sources_json
     
     return StreamingResponse(

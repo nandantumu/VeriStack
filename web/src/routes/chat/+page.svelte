@@ -4,32 +4,45 @@
 	import { Switch } from '$lib/components/ui/switch';
 	import { ArrowUp, Loader2, Trash2 } from '@lucide/svelte';
 	import PageHeader from '$lib/components/PageHeader.svelte';
-	import ChatMessage from '$lib/components/ChatMessage.svelte';
-	import { chatStream, type Source, type ChatEventType } from '$lib/api/chat';
+	import AIMessage from '$lib/components/AIMessage.svelte';
+	import {
+		Conversation,
+		ConversationContent,
+		ConversationEmptyState,
+		ConversationScrollButton
+	} from '$lib/components/ai-elements/conversation';
+	import { chatStream, type Source } from '$lib/api/chat';
 	import { onMount } from 'svelte';
 
 	const STORAGE_KEY = 'veristack_chat_history';
 
+	interface ToolCall {
+		type: 'planning' | 'retrieval' | 'decision';
+		label: string;
+		description?: string;
+		status?: 'complete' | 'active' | 'pending';
+	}
+
 	interface ChatMessage {
 		role: 'user' | 'assistant';
 		content: string;
-		thinking?: string;
+		toolCalls?: ToolCall[];
+		reasoning?: string;
 		sources?: Source[];
-		timestamp?: Date;
 	}
 
-	let agenticRAG = $state(false);
+	let agenticRAG = $state(true);
 	let message = $state('');
 	let textareaRef = $state<HTMLTextAreaElement | null>(null);
-	let messagesContainerRef = $state<HTMLDivElement | null>(null);
+	let conversationRef = $state<HTMLDivElement | null>(null);
 
 	// Chat state
 	let messages = $state<ChatMessage[]>([]);
 	let currentResponse = $state('');
-	let currentThinking = $state('');
+	let currentToolCalls = $state<ToolCall[]>([]);
+	let currentReasoning = $state('');
 	let currentSources = $state<Source[] | undefined>(undefined);
 	let isStreaming = $state(false);
-	let agenticStatus = $state<string | null>(null);
 	let error = $state<string | null>(null);
 
 	// Load chat history from localStorage
@@ -38,11 +51,7 @@
 			const stored = localStorage.getItem(STORAGE_KEY);
 			if (stored) {
 				const parsed = JSON.parse(stored);
-				// Convert timestamp strings back to Date objects
-				messages = parsed.map((msg: ChatMessage) => ({
-					...msg,
-					timestamp: msg.timestamp ? new Date(msg.timestamp) : undefined
-				}));
+				messages = parsed;
 			}
 		} catch (err) {
 			console.error('Failed to load chat history:', err);
@@ -78,59 +87,53 @@
 		}
 	}
 
-	function scrollToBottom() {
-		if (messagesContainerRef) {
-			setTimeout(() => {
-				messagesContainerRef?.scrollTo({
-					top: messagesContainerRef.scrollHeight,
-					behavior: 'smooth'
-				});
-			}, 100);
-		}
-	}
-
 	async function handleStreamResponse(query: string) {
 		isStreaming = true;
 		error = null;
 		currentResponse = '';
-		currentThinking = '';
+		currentToolCalls = [];
+		currentReasoning = '';
 		currentSources = undefined;
-		agenticStatus = null;
 
 		// Add user message immediately
 		messages = [
 			...messages,
 			{
 				role: 'user',
-				content: query,
-				timestamp: new Date()
+				content: query
 			}
 		];
-		scrollToBottom();
 
 		try {
 			for await (const [eventType, content] of chatStream(query, agenticRAG)) {
 				if (eventType === 'response') {
 					currentResponse += content as string;
-					scrollToBottom();
 				} else if (eventType === 'thinking') {
-					currentThinking += content as string;
-				} else if (eventType === 'sources') {
-					const sourcesData = content as { sources?: Source[] };
-					if (sourcesData.sources) {
-						currentSources = sourcesData.sources;
-					}
+					currentReasoning += content as string;
 				} else if (eventType === 'planning') {
 					const planningData = content as { status?: string; data?: any };
 					if (planningData.status === 'planning_query') {
-						agenticStatus = '🔍 Planning query...';
+						currentToolCalls = [
+							...currentToolCalls,
+							{
+								type: 'planning',
+								label: 'Planning Query',
+								description: 'Analyzing the query to determine retrieval strategy',
+								status: 'active'
+							}
+						];
 					} else if (planningData.data) {
 						const planData = planningData.data;
-						if (!planData.needs_retrieval) {
-							agenticStatus = '💭 No retrieval needed - answering directly';
-						} else {
-							const strategy = planData.retrieval_strategy || 'single';
-							agenticStatus = `📋 Strategy: ${strategy}`;
+						const existingPlanning = currentToolCalls.find((tc) => tc.type === 'planning');
+						if (existingPlanning) {
+							existingPlanning.status = 'complete';
+							if (!planData.needs_retrieval) {
+								existingPlanning.description = 'No retrieval needed - answering directly';
+							} else {
+								const strategy = planData.retrieval_strategy || 'single';
+								existingPlanning.description = `Strategy: ${strategy}`;
+							}
+							currentToolCalls = [...currentToolCalls];
 						}
 					}
 				} else if (eventType === 'retrieval') {
@@ -143,25 +146,51 @@
 					if (retrievalData.status === 'retrieving') {
 						const query = retrievalData.query || '';
 						const iteration = retrievalData.iteration || 0;
-						if (iteration > 0) {
-							agenticStatus = `🔎 Retrieving (iteration ${iteration}): ${query.slice(0, 50)}...`;
-						} else {
-							agenticStatus = `🔎 Retrieving: ${query.slice(0, 50)}...`;
+						const existingRetrieval = currentToolCalls.find(
+							(tc) => tc.type === 'retrieval' && tc.description?.includes(query.slice(0, 50))
+						);
+						if (!existingRetrieval) {
+							currentToolCalls = [
+								...currentToolCalls,
+								{
+									type: 'retrieval',
+									label: iteration > 0 ? `Retrieval (Iteration ${iteration})` : 'Retrieval',
+									description: query.slice(0, 100),
+									status: 'active'
+								}
+							];
 						}
 					} else if (retrievalData.chunks_count !== undefined) {
-						agenticStatus = `✅ Retrieved ${retrievalData.chunks_count} chunks`;
+						const existingRetrieval = currentToolCalls.find(
+							(tc) => tc.type === 'retrieval' && tc.status === 'active'
+						);
+						if (existingRetrieval) {
+							existingRetrieval.status = 'complete';
+							existingRetrieval.description = `Retrieved ${retrievalData.chunks_count} chunks`;
+							currentToolCalls = [...currentToolCalls];
+						}
 					}
 				} else if (eventType === 'decision') {
 					const decisionData = content as { data?: { action?: string; refined_query?: string } };
-					const data = decisionData.data || decisionData;
-					if (data.action === 'synthesize') {
-						agenticStatus = '🧠 Synthesizing answer...';
-					} else if (data.action === 'refine') {
-						const refined = data.refined_query || '';
-						agenticStatus = `🔄 Refining query: ${refined.slice(0, 50)}...`;
+					const data =
+						decisionData.data || (decisionData as { action?: string; refined_query?: string });
+					currentToolCalls = [
+						...currentToolCalls,
+						{
+							type: 'decision',
+							label: data?.action === 'synthesize' ? 'Decision: Synthesize' : 'Decision: Refine',
+							description:
+								data?.action === 'refine'
+									? `Refined query: ${data?.refined_query?.slice(0, 100)}`
+									: undefined,
+							status: 'complete'
+						}
+					];
+				} else if (eventType === 'sources') {
+					const sourcesData = content as { sources?: Source[] };
+					if (sourcesData.sources) {
+						currentSources = sourcesData.sources;
 					}
-				} else if (eventType === 'synthesis_status') {
-					agenticStatus = '🧠 Synthesizing answer...';
 				} else if (eventType === 'error') {
 					error = content as string;
 					break;
@@ -175,31 +204,27 @@
 					{
 						role: 'assistant',
 						content: currentResponse || error || 'No response received',
-						thinking: currentThinking || undefined,
-						sources: currentSources,
-						timestamp: new Date()
+						toolCalls: agenticRAG && currentToolCalls.length > 0 ? currentToolCalls : undefined,
+						reasoning: currentReasoning || undefined,
+						sources: currentSources
 					}
 				];
 			}
-
-			// Clear agentic status
-			agenticStatus = null;
 		} catch (err) {
 			error = err instanceof Error ? err.message : 'Failed to get response';
 			messages = [
 				...messages,
 				{
 					role: 'assistant',
-					content: `Error: ${error}`,
-					timestamp: new Date()
+					content: `Error: ${error}`
 				}
 			];
 		} finally {
 			isStreaming = false;
 			currentResponse = '';
-			currentThinking = '';
+			currentToolCalls = [];
+			currentReasoning = '';
 			currentSources = undefined;
-			scrollToBottom();
 		}
 	}
 
@@ -228,10 +253,6 @@
 		}
 	});
 
-	$effect(() => {
-		scrollToBottom();
-	});
-
 	onMount(() => {
 		loadChatHistory();
 	});
@@ -240,43 +261,36 @@
 <div class="relative flex h-screen flex-col">
 	<PageHeader title="Chat" />
 	<!-- Main Content Area -->
-	<div bind:this={messagesContainerRef} class="flex-1 overflow-auto p-6 pb-32">
-		<div class="mx-auto max-w-4xl space-y-4">
-			{#if messages.length === 0}
-				<div class="flex h-full items-center justify-center">
-					<div class="text-center text-muted-foreground">
-						<p class="text-lg font-medium">Start a conversation</p>
-						<p class="text-sm">Ask questions about your documents</p>
-					</div>
-				</div>
-			{:else}
-				{#each messages as msg}
-					<ChatMessage
-						message={msg.content}
-						isUser={msg.role === 'user'}
-						thinking={msg.thinking}
-						sources={msg.sources}
-					/>
-				{/each}
-				{#if isStreaming}
-					<div>
-						{#if agenticStatus}
-							<div class="mb-2 rounded-md bg-muted p-3 text-sm text-muted-foreground">
-								{agenticStatus}
-							</div>
-						{/if}
-						<ChatMessage
-							message={currentResponse}
-							isUser={false}
-							thinking={currentThinking}
-							sources={currentSources}
-							isStreaming={true}
-						/>
-					</div>
-				{/if}
+	<Conversation bind:ref={conversationRef} class="flex-1 pb-32">
+		<ConversationContent class="mx-auto w-full max-w-5xl space-y-4 px-6">
+			{#if messages.length === 0 && !isStreaming}
+				<ConversationEmptyState
+					title="Start a conversation"
+					description="Ask questions about your documents"
+				/>
 			{/if}
-		</div>
-	</div>
+			{#each messages as msg}
+				<AIMessage
+					role={msg.role}
+					content={msg.content}
+					toolCalls={msg.toolCalls}
+					reasoning={msg.reasoning}
+					sources={msg.sources}
+				/>
+			{/each}
+			{#if isStreaming}
+				<AIMessage
+					role="assistant"
+					content={currentResponse}
+					toolCalls={agenticRAG && currentToolCalls.length > 0 ? currentToolCalls : undefined}
+					reasoning={currentReasoning}
+					sources={currentSources}
+					{isStreaming}
+				/>
+			{/if}
+		</ConversationContent>
+		<ConversationScrollButton />
+	</Conversation>
 
 	<!-- Floating Input Bar -->
 	<div class="absolute right-6 bottom-6 left-6 z-10">
