@@ -10,7 +10,7 @@ from qdrant_client.models import Distance, VectorParams, PointStruct
 import httpx
 
 from models.database import Document, Chunk, IngestionJob
-from ingestion.pdf_extractor import PDFExtractor
+from ingestion.pdf_extractor import create_pdf_extractor
 from ingestion.chunker import Chunker
 
 
@@ -44,7 +44,8 @@ class IngestionProcessor:
         )
         picture_scale = int(os.getenv("PICTURE_IMAGES_SCALE", "2"))
 
-        self.extractor = PDFExtractor(
+        # Use factory to create extractor (standard or VLM based on DOCLING_PIPELINE)
+        self.extractor = create_pdf_extractor(
             enable_code_enrichment=enable_code,
             enable_formula_enrichment=enable_formula,
             enable_picture_classification=enable_picture_class,
@@ -113,7 +114,7 @@ class IngestionProcessor:
             "progress": progress,
             "current": current,
             "total": total,
-            "message": message
+            "message": message,
         }
         # Heartbeat: lets the worker detect crashes and requeue stale jobs
         job.heartbeat_at = datetime.utcnow()
@@ -137,33 +138,37 @@ class IngestionProcessor:
         except Exception as e:
             raise Exception(f"Failed to get embeddings: {e}")
 
-    def _embed_texts_batch(self, texts: list, job: IngestionJob, total_chunks: int, start_index: int = 0) -> list:
+    def _embed_texts_batch(
+        self, texts: list, job: IngestionJob, total_chunks: int, start_index: int = 0
+    ) -> list:
         """Get embeddings for texts in batches to show progress."""
         import asyncio
-        
+
         # Embed in batches of 10 for progress tracking
         batch_size = 10
         all_embeddings = []
-        
+
         for i in range(0, len(texts), batch_size):
-            batch = texts[i:i + batch_size]
+            batch = texts[i : i + batch_size]
             batch_embeddings = self._embed_texts(batch)
             all_embeddings.extend(batch_embeddings)
-            
+
             # Update progress
             # i is the start index, len(batch) is items in this batch
             # After this batch, we've processed i + len(batch) chunks (0-indexed)
             chunks_processed = i + len(batch)
-            progress = 0.66 + (0.34 * (chunks_processed / total_chunks))  # Embedding is 66-100% of total
+            progress = 0.66 + (
+                0.34 * (chunks_processed / total_chunks)
+            )  # Embedding is 66-100% of total
             self._update_progress(
-                job, 
-                "embedding", 
-                progress, 
-                current=chunks_processed, 
+                job,
+                "embedding",
+                progress,
+                current=chunks_processed,
                 total=total_chunks,
-                message=f"Embedding chunk {chunks_processed} of {total_chunks}"
+                message=f"Embedding chunk {chunks_processed} of {total_chunks}",
             )
-        
+
         return all_embeddings
 
     def process_document(self, document_id: uuid.UUID) -> Dict:
@@ -198,7 +203,9 @@ class IngestionProcessor:
 
         try:
             # Stage 1: Extract PDF with Docling (progress updates per page when using page-by-page conversion)
-            self._update_progress(job, "parsing", 0.0, message="Starting document parsing...")
+            self._update_progress(
+                job, "parsing", 0.0, message="Starting document parsing..."
+            )
             pdf_path = os.path.join(self.pdf_storage_path, document.file_path)
 
             def on_page_progress(current_page: int, total_pages: int) -> None:
@@ -212,18 +219,20 @@ class IngestionProcessor:
                     message=f"Parsed page {current_page} of {total_pages}",
                 )
 
-            extraction_result = self.extractor.extract(pdf_path, on_page_progress=on_page_progress)
+            extraction_result = self.extractor.extract(
+                pdf_path, on_page_progress=on_page_progress
+            )
 
             # Update document with page count
             document.page_count = extraction_result["page_count"]
             self.db.commit()
-            
+
             # Update progress after parsing
             self._update_progress(
-                job, 
-                "parsing", 
-                0.33, 
-                message=f"Parsed {extraction_result['page_count']} pages"
+                job,
+                "parsing",
+                0.33,
+                message=f"Parsed {extraction_result['page_count']} pages",
             )
 
             # Stage 2: Chunk text
@@ -234,25 +243,25 @@ class IngestionProcessor:
 
             if not chunks:
                 raise ValueError("No chunks created from document")
-            
+
             # Update progress after chunking
             self._update_progress(
-                job, 
-                "chunking", 
-                0.66, 
+                job,
+                "chunking",
+                0.66,
                 current=len(chunks),
                 total=len(chunks),
-                message=f"Created {len(chunks)} chunks"
+                message=f"Created {len(chunks)} chunks",
             )
 
             # Stage 3: Get embeddings for chunks (with progress tracking)
             self._update_progress(
-                job, 
-                "embedding", 
-                0.66, 
+                job,
+                "embedding",
+                0.66,
                 current=0,
                 total=len(chunks),
-                message=f"Starting embedding for {len(chunks)} chunks"
+                message=f"Starting embedding for {len(chunks)} chunks",
             )
             chunk_texts = [chunk["text"] for chunk in chunks]
             embeddings = self._embed_texts_batch(chunk_texts, job, len(chunks))
@@ -315,12 +324,12 @@ class IngestionProcessor:
             job.status = "completed"
             job.completed_at = datetime.utcnow()
             self._update_progress(
-                job, 
-                "completed", 
-                1.0, 
+                job,
+                "completed",
+                1.0,
                 current=len(chunks),
                 total=len(chunks),
-                message=f"Successfully processed {len(chunks)} chunks"
+                message=f"Successfully processed {len(chunks)} chunks",
             )
             self.db.commit()
 
@@ -338,7 +347,7 @@ class IngestionProcessor:
                 "stage": "failed",
                 "progress": current_progress,
                 "message": f"Processing failed: {str(e)}",
-                "error": str(e)
+                "error": str(e),
             }
             self.db.commit()
 

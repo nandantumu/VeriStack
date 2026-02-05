@@ -106,6 +106,41 @@ Variables are grouped in `.env.example` by service (PostgreSQL, embed, API, work
 - **Worker**: overrides in compose (smaller chunks, picture enrichments off by default)
 - **Web**: `API_URL`
 
+### VLM PDF Parsing (Optional)
+
+VeriStack supports two PDF parsing pipelines via Docling:
+
+1. **Standard pipeline** (default): Uses `ThreadedPdfPipeline` with GPU-accelerated layout analysis, optional code/formula/picture enrichments
+2. **VLM pipeline**: Uses vision-language model (Granite Docling) via Ollama for AI-powered page understanding
+
+To enable VLM parsing:
+
+1. **Pull the Granite Docling model** into Ollama:
+   ```bash
+   # After starting the stack
+   bash scripts/pull_ollama_granite_docling.sh
+   
+   # Or manually
+   docker compose exec ollama ollama pull ibm/granite-docling:258m
+   ```
+
+2. **Enable VLM mode** by uncommenting these lines in [docker-compose.yml](docker-compose.yml) under the `worker` service:
+   ```yaml
+   - DOCLING_PIPELINE=vlm
+   - DOCLING_VLM_OLLAMA_URL=http://ollama:11434/v1/chat/completions
+   ```
+
+3. **Rebuild and restart** the worker:
+   ```bash
+   docker compose down
+   docker compose up --build -d
+   ```
+
+**Notes:**
+- VLM pipeline analyzes each page with a vision model (slower but may handle complex layouts better)
+- The model runs in Ollama (not in the worker), so no additional GPU memory in the worker container
+- For local (non-Docker) development, use `DOCLING_VLM_OLLAMA_URL=http://localhost:11434/v1/chat/completions`
+
 ## Usage
 
 ### Uploading Documents

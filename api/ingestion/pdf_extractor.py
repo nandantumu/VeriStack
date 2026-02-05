@@ -1,4 +1,8 @@
-"""PDF text extraction using Docling."""
+"""PDF text extraction using Docling.
+
+Factory function `create_pdf_extractor` selects between standard and VLM pipelines
+based on the DOCLING_PIPELINE environment variable.
+"""
 
 import logging
 import os
@@ -459,3 +463,54 @@ class PDFExtractor:
             "pages": pages,
             "page_count": page_count,
         }
+
+
+def create_pdf_extractor(**kwargs) -> PDFExtractor:
+    """Factory function to create a PDF extractor based on DOCLING_PIPELINE env var.
+
+    Selects between standard (ThreadedPdfPipeline) and VLM (VlmPipeline) modes.
+
+    Environment variables:
+        DOCLING_PIPELINE: "standard" (default) or "vlm"
+        DOCLING_VLM_OLLAMA_URL: Ollama API URL for VLM mode (default: http://localhost:11434/v1/chat/completions)
+
+    Args:
+        **kwargs: Passed to the selected extractor's __init__.
+            For standard: enable_code_enrichment, enable_formula_enrichment, etc.
+            For VLM: ollama_url, model_name, timeout
+
+    Returns:
+        PDFExtractor or VLMPDFExtractor instance.
+    """
+    pipeline_mode = os.getenv("DOCLING_PIPELINE", "standard").lower()
+
+    if pipeline_mode == "vlm":
+        from .vlm_pdf_extractor import VLMPDFExtractor
+
+        _log.info("Using VLM PDF pipeline (Granite Docling via Ollama)")
+        # VLM-specific kwargs: ollama_url, model_name, timeout
+        # Filter out standard-pipeline-specific kwargs
+        vlm_kwargs = {
+            k: v
+            for k, v in kwargs.items()
+            if k in ("ollama_url", "model_name", "timeout")
+        }
+        return VLMPDFExtractor(**vlm_kwargs)
+    else:
+        _log.info("Using standard PDF pipeline (ThreadedPdfPipeline)")
+        # Standard-pipeline-specific kwargs
+        standard_kwargs = {
+            k: v
+            for k, v in kwargs.items()
+            if k
+            in (
+                "enable_code_enrichment",
+                "enable_formula_enrichment",
+                "enable_picture_classification",
+                "enable_picture_description",
+                "picture_images_scale",
+                "accelerator_device",
+                "batch_size",
+            )
+        }
+        return PDFExtractor(**standard_kwargs)
