@@ -1,10 +1,13 @@
 """Agentic RAG implementation with query planning and iterative retrieval."""
 
 import json
+import logging
 import re
 from typing import List, Dict, Optional, AsyncGenerator, Tuple
 from rag.retriever import RAGRetriever
 from rag.llm_client import OllamaClient
+
+logger = logging.getLogger(__name__)
 
 
 class AgenticRAGAgent:
@@ -256,6 +259,8 @@ When referencing information, mention which document and pages it came from."""
                 elif content_type == "response":
                     answer += content
                     yield ("synthesis", content)
+            # Yield empty sources since no retrieval was performed
+            yield ("sources", {"sources": []})
             return
         
         # Step 2: Determine retrieval strategy
@@ -322,21 +327,81 @@ When referencing information, mention which document and pages it came from."""
         seen_chunks = set()
         sources = []
         
-        for ctx in all_retrieved_contexts:
-            chunk_key = (ctx.get('filename'), ctx.get('page_start'), ctx.get('page_end'))
+        logger.info(f"Starting deduplication: {len(all_retrieved_contexts)} total chunks retrieved")
+        logger.debug(f"All retrieved contexts: {[{'filename': ctx.get('filename'), 'page_start': ctx.get('page_start'), 'page_end': ctx.get('page_end')} for ctx in all_retrieved_contexts[:10]]}")
+        
+        duplicate_count = 0
+        processed_count = 0
+        
+        for idx, ctx in enumerate(all_retrieved_contexts):
+            filename = ctx.get('filename', 'unknown')
+            page_start = ctx.get('page_start', 0)
+            page_end = ctx.get('page_end', 0)
+            chunk_key = (filename, page_start, page_end)
+            
+            # Log the chunk being processed
+            logger.debug(
+                f"Processing chunk {idx + 1}/{len(all_retrieved_contexts)}: "
+                f"filename='{filename}', page_start={page_start}, page_end={page_end}, "
+                f"chunk_key={chunk_key}"
+            )
+            
+            # Check for None values that might cause issues
+            if filename is None:
+                logger.warning(f"Chunk {idx} has None filename, using 'unknown'")
+                filename = 'unknown'
+            if page_start is None:
+                logger.warning(f"Chunk {idx} has None page_start, using 0")
+                page_start = 0
+            if page_end is None:
+                logger.warning(f"Chunk {idx} has None page_end, using 0")
+                page_end = 0
+            
+            # Rebuild chunk_key with validated values
+            chunk_key = (filename, page_start, page_end)
+            
             if chunk_key not in seen_chunks:
                 seen_chunks.add(chunk_key)
-                page_info = f"pages {ctx.get('page_start', 0)}-{ctx.get('page_end', 0)}"
+                processed_count += 1
+                page_info = f"pages {page_start}-{page_end}"
                 context_parts.append(
-                    f"[From {ctx.get('filename', 'unknown')}, {page_info}]:\n{ctx.get('text', '')}"
+                    f"[From {filename}, {page_info}]:\n{ctx.get('text', '')}"
                 )
                 sources.append({
-                    "filename": ctx.get('filename', 'unknown'),
-                    "page_start": ctx.get('page_start', 0),
-                    "page_end": ctx.get('page_end', 0)
+                    "filename": filename,
+                    "page_start": page_start,
+                    "page_end": page_end
                 })
+                logger.debug(
+                    f"Added unique chunk {processed_count}: {chunk_key} "
+                    f"(text_length={len(ctx.get('text', ''))})"
+                )
+            else:
+                duplicate_count += 1
+                logger.debug(
+                    f"Duplicate chunk detected (duplicate #{duplicate_count}): {chunk_key} "
+                    f"- skipping"
+                )
+        
+        logger.info(
+            f"Deduplication complete: {processed_count} unique chunks, "
+            f"{duplicate_count} duplicates removed, "
+            f"{len(all_retrieved_contexts)} total processed"
+        )
+        logger.debug(f"Final sources list: {sources}")
+        logger.debug(f"Seen chunks set size: {len(seen_chunks)}")
+        logger.debug(f"Sources list size: {len(sources)}")
+        
+        # Verify consistency
+        if len(seen_chunks) != len(sources):
+            logger.error(
+                f"INCONSISTENCY DETECTED: seen_chunks size ({len(seen_chunks)}) != "
+                f"sources size ({len(sources)})"
+            )
         
         context = "\n\n".join(context_parts) if context_parts else "No relevant documents found."
+        
+        logger.info(f"Context built: {len(context_parts)} unique context parts, total length: {len(context)}")
         
         history_context = ""
         if conversation_history:

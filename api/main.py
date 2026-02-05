@@ -334,6 +334,7 @@ async def chat_agentic(message: ChatMessage):
     
     async def generate():
         sources = []
+        last_yielded_was_text = False  # Track if last yield was plain text (synthesis content)
         
         try:
             async for event_type, data in agentic_rag.process_query(message.message):
@@ -368,16 +369,44 @@ async def chat_agentic(message: ChatMessage):
                 elif event_type == "synthesis":
                     if isinstance(data, dict) and "status" in data:
                         yield json.dumps({"type": "synthesis", "status": data["status"]}) + "\n"
+                        last_yielded_was_text = False
                     else:
+                        # Synthesis content is plain text - yield as-is
+                        # Note: The frontend expects plain text chunks for synthesis content
+                        # Each chunk is processed as it arrives, so no newline needed between chunks
                         yield data
+                        last_yielded_was_text = True
                 
                 elif event_type == "sources":
                     if isinstance(data, dict) and "sources" in data:
-                        sources = data["sources"]
+                        # Ensure sources is always a list
+                        extracted_sources = data["sources"]
+                        if isinstance(extracted_sources, list):
+                            sources = extracted_sources
+                        else:
+                            sources = []
             
-            # Send sources at the end
-            if sources:
-                yield json.dumps({"sources": sources}) + "\n"
+            # Send sources at the end (always send, even if empty)
+            # This ensures the frontend always receives a valid sources array
+            # Ensure sources is always a list before serialization
+            if not isinstance(sources, list):
+                sources = []
+            
+            # Always send sources as valid JSON with type field for agentic mode
+            # Frontend expects {"type": "sources", "sources": [...]} in agentic mode
+            # Ensure sources JSON is on its own line by adding newline if last content was text
+            try:
+                sources_dict = {"type": "sources", "sources": sources}
+                sources_json = json.dumps(sources_dict) + "\n"
+                # If last yield was plain text (synthesis), ensure sources starts on new line
+                if last_yielded_was_text:
+                    # Add a newline before sources JSON to ensure it's on its own line
+                    yield "\n"
+                yield sources_json
+            except Exception as e:
+                logger.error(f"Failed to serialize sources: {e}")
+                # Fallback: send empty sources
+                yield json.dumps({"type": "sources", "sources": []}) + "\n"
         except Exception as e:
             logger.error(f"Agentic chat error: {e}")
             yield json.dumps({"type": "error", "message": str(e)}) + "\n"

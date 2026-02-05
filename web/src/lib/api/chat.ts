@@ -107,8 +107,8 @@ export async function* chatStream(
 					}
 				}
 			} else {
-				// Regular RAG mode
-				if ('sources' in data) {
+				// Regular RAG mode (unified format: also supports type field)
+				if (data.type === 'sources' || 'sources' in data) {
 					sources = data;
 					yield ['sources', data];
 				} else if (data.type === 'thinking') {

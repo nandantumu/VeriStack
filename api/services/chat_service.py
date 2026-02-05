@@ -93,8 +93,8 @@ Please provide a helpful answer based on the context above."""
         context, sources = await self.retrieve_context(query, top_k, rerank_top_n)
         user_message = self._build_user_message(query, context)
         
-        # Send sources as JSON first
-        sources_json = json.dumps({"sources": sources}) + "\n"
+        # Send sources as JSON first (unified format with type field)
+        sources_json = json.dumps({"type": "sources", "sources": sources}) + "\n"
         yield sources_json
         
         # Stream the response and thinking
