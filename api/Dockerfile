@@ -2,9 +2,11 @@ FROM python:3.11-slim
 
 WORKDIR /app
 
-# Install system dependencies
+# Install system dependencies (ghostscript for PDF normalization; qpdf for splitting)
 RUN apt-get update && apt-get install -y \
     curl \
+    ghostscript \
+    qpdf \
     && rm -rf /var/lib/apt/lists/*
 
 # Install uv

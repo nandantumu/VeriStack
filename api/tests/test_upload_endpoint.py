@@ -7,6 +7,7 @@ from fastapi.testclient import TestClient
 from fastapi import UploadFile
 import io
 
+import main
 from main import app
 from models.database import Document, IngestionJob
 
@@ -36,7 +37,7 @@ class TestUploadEndpoint:
     
     def test_upload_pdf_success(self, client, mock_db_session, sample_pdf_content, temp_pdf_dir):
         """Test successful PDF upload."""
-        with patch('main.PDF_STORAGE_PATH', temp_pdf_dir):
+        with patch.object(main.settings, 'PDF_STORAGE_PATH', temp_pdf_dir):
             # Create a file-like object
             file_content = io.BytesIO(sample_pdf_content)
             files = {"file": ("test.pdf", file_content, "application/pdf")}
@@ -84,7 +85,7 @@ class TestUploadEndpoint:
     
     def test_upload_file_save_error(self, client, mock_db_session, sample_pdf_content, temp_pdf_dir):
         """Test handling of file system errors."""
-        with patch('main.PDF_STORAGE_PATH', temp_pdf_dir):
+        with patch.object(main.settings, 'PDF_STORAGE_PATH', temp_pdf_dir):
             with patch('aiofiles.open', side_effect=OSError("Permission denied")):
                 file_content = io.BytesIO(sample_pdf_content)
                 files = {"file": ("test.pdf", file_content, "application/pdf")}
@@ -94,7 +95,7 @@ class TestUploadEndpoint:
     
     def test_upload_empty_file(self, client, mock_db_session, temp_pdf_dir):
         """Test handling of empty file upload."""
-        with patch('main.PDF_STORAGE_PATH', temp_pdf_dir):
+        with patch.object(main.settings, 'PDF_STORAGE_PATH', temp_pdf_dir):
             file_content = io.BytesIO(b"")
             files = {"file": ("empty.pdf", file_content, "application/pdf")}
             
@@ -104,7 +105,7 @@ class TestUploadEndpoint:
     
     def test_upload_large_filename(self, client, mock_db_session, sample_pdf_content, temp_pdf_dir):
         """Test handling of very long filenames."""
-        with patch('main.PDF_STORAGE_PATH', temp_pdf_dir):
+        with patch.object(main.settings, 'PDF_STORAGE_PATH', temp_pdf_dir):
             long_filename = "a" * 300 + ".pdf"
             file_content = io.BytesIO(sample_pdf_content)
             files = {"file": (long_filename, file_content, "application/pdf")}
@@ -116,7 +117,7 @@ class TestUploadEndpoint:
     
     def test_upload_creates_unique_file_path(self, client, mock_db_session, sample_pdf_content, temp_pdf_dir):
         """Test that each upload creates a unique file path."""
-        with patch('main.PDF_STORAGE_PATH', temp_pdf_dir):
+        with patch.object(main.settings, 'PDF_STORAGE_PATH', temp_pdf_dir):
             # Upload first file
             file_content1 = io.BytesIO(sample_pdf_content)
             files1 = {"file": ("test1.pdf", file_content1, "application/pdf")}

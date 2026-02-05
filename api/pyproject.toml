@@ -12,6 +12,7 @@ dependencies = [
     "httpx>=0.25.2",
     "qdrant-client>=1.7.0",
     "docling[asr,vlm]>=2.72.0",
+    "docling-parse>=4.7.2",     # MediaBox inheritance fix (parent mediabox when page lacks /MediaBox)
     "deepsearch-toolkit",
     "tiktoken",
     "python-dotenv>=1.0.0",

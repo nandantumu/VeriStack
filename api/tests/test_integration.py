@@ -6,6 +6,7 @@ import pytest
 from unittest.mock import Mock, MagicMock, patch, AsyncMock
 from fastapi.testclient import TestClient
 
+import main
 from main import app
 from models.database import Document, IngestionJob, Chunk
 from ingestion.processor import IngestionProcessor
@@ -32,45 +33,33 @@ class TestIntegration:
                                     temp_pdf_dir, sample_extraction_result, sample_chunks):
         """Test complete flow from upload to indexing."""
         # Set up storage path
-        with patch('main.PDF_STORAGE_PATH', temp_pdf_dir):
+        with patch.object(main.settings, 'PDF_STORAGE_PATH', temp_pdf_dir):
             # Step 1: Upload PDF
             pdf_content = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\nxref\n0 0\ntrailer\n<< /Root 1 0 R >>\nstartxref\n0\n%%EOF"
             files = {"file": ("test.pdf", pdf_content, "application/pdf")}
             upload_response = client.post("/upload", files=files)
-    
-    def test_full_ingestion_pipeline(self, client, mock_db_session, mock_qdrant_client, 
-                                    temp_pdf_dir, sample_extraction_result, sample_chunks):
-        """Test complete flow from upload to indexing."""
-        # Set up storage path
-        with patch('main.PDF_STORAGE_PATH', temp_pdf_dir):
-            with patch('main.get_db', return_value=iter([mock_db_session])):
-                # Step 1: Upload PDF
-                pdf_content = b"%PDF-1.4\n1 0 obj\n<< /Type /Catalog >>\nendobj\nxref\n0 0\ntrailer\n<< /Root 1 0 R >>\nstartxref\n0\n%%EOF"
-                files = {"file": ("test.pdf", pdf_content, "application/pdf")}
-                upload_response = client.post("/upload", files=files)
-                
-                assert upload_response.status_code == 200
+            assert upload_response.status_code == 200
             doc_data = upload_response.json()
             doc_id = uuid.UUID(doc_data["id"])
-            
+
             # Verify document created
             doc = mock_db_session.query(Document).filter(Document.id == doc_id).first()
             assert doc is not None
             assert doc.status == "pending"
-            
+
             # Verify job created
             job = mock_db_session.query(IngestionJob).filter(
                 IngestionJob.document_id == doc_id
             ).first()
             assert job is not None
             assert job.status == "pending"
-            
+
             # Step 2: Process document (simulate worker)
             pdf_path = os.path.join(temp_pdf_dir, doc.file_path)
             os.makedirs(os.path.dirname(pdf_path), exist_ok=True)
             with open(pdf_path, 'wb') as f:
                 f.write(pdf_content)
-            
+
             processor = IngestionProcessor(
                 db=mock_db_session,
                 qdrant_client=mock_qdrant_client,
@@ -78,30 +67,30 @@ class TestIntegration:
                 pdf_storage_path=temp_pdf_dir,
                 collection_name="documents"
             )
-            
+
             # Mock extractor and chunker
             with patch.object(processor.extractor, 'extract', return_value=sample_extraction_result):
                 with patch.object(processor.chunker, 'chunk', return_value=sample_chunks):
                     with patch.object(processor, '_embed_texts', return_value=[[0.1] * 384] * len(sample_chunks)):
                         result = processor.process_document(doc_id)
-                        
+
                         assert result["success"] is True
                         assert result["chunks_created"] == len(sample_chunks)
-                        
+
                         # Verify document status updated
                         mock_db_session.refresh(doc)
                         assert doc.status == "indexed"
-                        
+
                         # Verify job status updated
                         mock_db_session.refresh(job)
                         assert job.status == "completed"
-                        
+
                         # Verify chunks in database
                         chunks = mock_db_session.query(Chunk).filter(
                             Chunk.document_id == doc_id
                         ).all()
                         assert len(chunks) == len(sample_chunks)
-                        
+
                         # Verify vectors in Qdrant
                         mock_qdrant_client.upsert.assert_called_once()
                         upsert_call = mock_qdrant_client.upsert.call_args

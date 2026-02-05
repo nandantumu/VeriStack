@@ -2,11 +2,23 @@
 
 import logging
 import os
-from pathlib import Path
-from typing import Any
+import gc
 
+try:
+    import torch
+except ImportError:
+    torch = None
+import subprocess
+import tempfile
+from pathlib import Path
+from typing import Any, Callable
+
+# Optional callback (current_page_1based, total_pages) -> None, called after each page is parsed
+OnPageProgress = Callable[[int, int], None]
+
+import pypdfium2 as pdfium
 from docling.datamodel.accelerator_options import AcceleratorDevice, AcceleratorOptions
-from docling.datamodel.base_models import InputFormat
+from docling.datamodel.base_models import InputFormat, ConversionStatus
 from docling.datamodel.pipeline_options import (
     ThreadedPdfPipelineOptions,
     granite_picture_description,
@@ -14,6 +26,14 @@ from docling.datamodel.pipeline_options import (
 from docling.document_converter import DocumentConverter, PdfFormatOption
 
 _log = logging.getLogger(__name__)
+
+# When per-page conversion fails, fall back to full-document only if page count is below this (avoids very long runs).
+# Set PDF_EXTRACTOR_MAX_PAGES_FULL_FALLBACK in env to allow fallback for larger docs (e.g. 1000).
+_MAX_PAGES_FULL_FALLBACK = int(
+    os.environ.get("PDF_EXTRACTOR_MAX_PAGES_FULL_FALLBACK", "200")
+)
+# Number of pages to process per conversion call (chunk size)
+_PAGES_PER_CHUNK = int(os.environ.get("PDF_EXTRACTOR_PAGES_PER_CHUNK", "10"))
 
 
 def _page_no_from_item(item: Any) -> int:
@@ -26,6 +46,138 @@ def _page_no_from_item(item: Any) -> int:
         return 1
     first = refs[0]
     return getattr(first, "page_no", getattr(first, "page", 1))
+
+
+def _get_pdf_page_count(pdf_path: Path) -> int | None:
+    """Return number of pages in the PDF, or None if unavailable (e.g. encrypted/corrupt)."""
+    try:
+        doc = pdfium.PdfDocument(str(pdf_path))
+        try:
+            return len(doc)
+        finally:
+            doc.close()
+    except Exception:
+        return None
+
+
+def _normalize_pdf_with_ghostscript(input_path: Path) -> Path | None:
+    """Re-distill PDF with Ghostscript so every page has explicit MediaBox/dimensions.
+
+    Fixes "could not find the page-dimensions" for PDFs that rely on inherited /MediaBox.
+    Returns path to a temporary normalized PDF, or None if gs fails/unavailable.
+    Caller must unlink the returned path when done.
+    """
+    try:
+        fd, out_path = tempfile.mkstemp(suffix=".pdf")
+        os.close(fd)
+        out_path = Path(out_path)
+    except OSError:
+        return None
+    try:
+        result = subprocess.run(
+            [
+                "gs",
+                "-dNOPAUSE",
+                "-dBATCH",
+                "-dSAFER",
+                "-q",
+                "-sDEVICE=pdfwrite",
+                "-dPDFSETTINGS=/prepress",
+                f"-sOutputFile={out_path}",
+                str(input_path),
+            ],
+            capture_output=True,
+            timeout=600,
+            check=False,
+        )
+        if (
+            result.returncode != 0
+            or not out_path.exists()
+            or out_path.stat().st_size == 0
+        ):
+            out_path.unlink(missing_ok=True)
+            return None
+        return out_path
+    except (subprocess.TimeoutExpired, FileNotFoundError, OSError):
+        out_path.unlink(missing_ok=True)
+        return None
+
+
+def _split_pdf_into_chunks(
+    pdf_path: Path, page_count: int, chunk_size: int
+) -> list[tuple[Path, int, int]]:
+    """Split a PDF into one file per chunk of pages using qpdf (CLI).
+
+    Returns a list of (chunk_file_path, start_page_1based, end_page_1based).
+    Caller must unlink each chunk path when done.
+    Uses: qpdf --empty --pages input.pdf start-end -- output.pdf
+    """
+    chunks: list[tuple[Path, int, int]] = []
+    for chunk_start in range(1, page_count + 1, chunk_size):
+        chunk_end = min(chunk_start + chunk_size - 1, page_count)
+        try:
+            fd, out_path_str = tempfile.mkstemp(suffix=".pdf")
+            os.close(fd)
+            out_path = Path(out_path_str)
+        except OSError as e:
+            _log.warning("qpdf split: could not create temp file: %s", e)
+            for p, _, _ in chunks:
+                p.unlink(missing_ok=True)
+            return []
+        page_range = f"{chunk_start}-{chunk_end}"
+        try:
+            result = subprocess.run(
+                [
+                    "qpdf",
+                    "--empty",
+                    "--pages",
+                    str(pdf_path),
+                    page_range,
+                    "--",
+                    str(out_path),
+                ],
+                capture_output=True,
+                timeout=120,
+                check=False,
+            )
+            if (
+                result.returncode != 0
+                or not out_path.exists()
+                or out_path.stat().st_size == 0
+            ):
+                stderr = (
+                    (result.stderr or b"").decode("utf-8", errors="replace").strip()
+                )
+                _log.warning(
+                    "qpdf failed to write chunk %d-%d: %s",
+                    chunk_start,
+                    chunk_end,
+                    stderr or f"exit code {result.returncode}",
+                )
+                out_path.unlink(missing_ok=True)
+                for p, _, _ in chunks:
+                    p.unlink(missing_ok=True)
+                return []
+            chunks.append((out_path, chunk_start, chunk_end))
+        except FileNotFoundError:
+            _log.warning("qpdf not found; install qpdf for PDF chunk splitting")
+            out_path.unlink(missing_ok=True)
+            for p, _, _ in chunks:
+                p.unlink(missing_ok=True)
+            return []
+        except subprocess.TimeoutExpired:
+            _log.warning("qpdf timed out writing chunk %d-%d", chunk_start, chunk_end)
+            out_path.unlink(missing_ok=True)
+            for p, _, _ in chunks:
+                p.unlink(missing_ok=True)
+            return []
+        except Exception as e:
+            _log.warning("qpdf failed for chunk %d-%d: %s", chunk_start, chunk_end, e)
+            out_path.unlink(missing_ok=True)
+            for p, _, _ in chunks:
+                p.unlink(missing_ok=True)
+            return []
+    return chunks
 
 
 class PDFExtractor:
@@ -52,9 +204,8 @@ class PDFExtractor:
             accelerator_device: Docling accelerator device ("cuda", "auto", "cpu", ...). Defaults to env DOCLING_ACCELERATOR_DEVICE or "cuda".
             batch_size: Threaded pipeline batch size for OCR/layout/table. Defaults to env DOCLING_THREAD_BATCH_SIZE or 8.
         """
-        accelerator_device = (
-            accelerator_device
-            or os.getenv("DOCLING_ACCELERATOR_DEVICE", "cuda")
+        accelerator_device = accelerator_device or os.getenv(
+            "DOCLING_ACCELERATOR_DEVICE", "cuda"
         )
         batch_size = batch_size or int(os.getenv("DOCLING_THREAD_BATCH_SIZE", "8"))
 
@@ -76,7 +227,7 @@ class PDFExtractor:
             do_formula_enrichment=enable_formula_enrichment,
             do_picture_classification=enable_picture_classification,
             do_picture_description=enable_picture_description,
-            generate_picture_images=enable_picture_description,
+            generate_picture_images=False,
             images_scale=picture_images_scale,
             # GPU batching knobs (even if OCR is disabled, layout stage benefits)
             ocr_batch_size=batch_size,
@@ -91,31 +242,182 @@ class PDFExtractor:
         }
         self._converter = DocumentConverter(format_options=format_options)
 
-    def extract(self, pdf_path: str) -> dict:
-        """Extract text, page boundaries, and enriched content from a PDF.
+    def extract(
+        self,
+        pdf_path: str,
+        on_page_progress: OnPageProgress | None = None,
+    ) -> dict:
+        """Extract text and page boundaries from a PDF.
+
+        Long documents are split into chunk PDFs (qpdf) and each chunk is
+        converted with Docling independently for better speed and memory use.
+        Extracted markdown already includes code, formulas, and pictures inline.
 
         Args:
             pdf_path: Path to the PDF file.
+            on_page_progress: Optional callback(current_page_1based, total_pages)
+                invoked after each page is parsed. Use for progress bars.
 
         Returns:
-            Dict with:
-                - text: Full document text (markdown).
-                - pages: List of {"page_num", "text", "start_char", "end_char"}.
-                - page_count: Number of pages.
-                - enriched: {"code_blocks", "formulas", "pictures"}.
+            Dict with: text (full markdown), pages (list with page_num, text, start_char, end_char), page_count.
         """
         path = Path(pdf_path)
         if not path.exists():
             raise FileNotFoundError(f"PDF file not found: {pdf_path}")
 
-        result = self._converter.convert(path)
+        _log.info("Starting PDF parsing: %s", path.name)
+        # Normalize with Ghostscript so pages have explicit MediaBox (fixes page-dimensions errors)
+        normalized_path = _normalize_pdf_with_ghostscript(path)
+        if normalized_path is not None:
+            _log.info("PDF normalized with Ghostscript for extraction: %s", path.name)
+        work_path = normalized_path if normalized_path is not None else path
+        try:
+            return self._extract_impl(
+                work_path, on_page_progress, source_name=path.name
+            )
+        finally:
+            if normalized_path is not None:
+                try:
+                    normalized_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+    def _extract_impl(
+        self,
+        path: Path,
+        on_page_progress: OnPageProgress | None = None,
+        source_name: str | None = None,
+    ) -> dict:
+        """Internal extraction using path (may be normalized temp file).
+
+        Splits the PDF into chunk files of _PAGES_PER_CHUNK pages with qpdf,
+        runs Docling on each chunk PDF, then combines results.
+        """
+        name = source_name or path.name
+        page_count = _get_pdf_page_count(path)
+        if page_count is None or page_count <= 0:
+            _log.info("Parsing full document (page count unknown): %s", name)
+            return self._extract_full(
+                path, on_page_progress=on_page_progress, source_name=name
+            )
+
+        chunk_size = _PAGES_PER_CHUNK
+        _log.info(
+            "Parsing PDF %s: %d pages (chunk size %d)", name, page_count, chunk_size
+        )
+        chunk_files = _split_pdf_into_chunks(path, page_count, chunk_size)
+        if not chunk_files:
+            _log.warning(
+                "PDF split failed or produced no chunks, falling back to full-document conversion"
+            )
+            return self._extract_full(
+                path, on_page_progress=on_page_progress, source_name=name
+            )
+
+        num_chunks = len(chunk_files)
+        _log.info("Split %s into %d chunk(s)", name, num_chunks)
+        all_pages: list[dict] = []
+        full_parts: list[str] = []
+        current_char = 0
+
+        try:
+            for chunk_index, (chunk_path, chunk_start, chunk_end) in enumerate(
+                chunk_files, start=1
+            ):
+                _log.info(
+                    "Parsing chunk %d/%d (pages %d-%d): %s",
+                    chunk_index,
+                    num_chunks,
+                    chunk_start,
+                    chunk_end,
+                    name,
+                )
+                result = self._converter.convert(chunk_path, raises_on_error=False)
+
+                if result.status != ConversionStatus.SUCCESS:
+                    if page_count > _MAX_PAGES_FULL_FALLBACK:
+                        for cp, _, _ in chunk_files:
+                            cp.unlink(missing_ok=True)
+                        error_detail = getattr(result, "errors", None) or str(
+                            result.status
+                        )
+                        raise RuntimeError(
+                            f"Chunk conversion failed (pages {chunk_start}-{chunk_end}) and full-document fallback is skipped for large documents ({page_count} pages > {_MAX_PAGES_FULL_FALLBACK}). Error: {error_detail}"
+                        )
+                    _log.warning(
+                        "Chunk %d-%d conversion failed (status=%s), falling back to full-document conversion",
+                        chunk_start,
+                        chunk_end,
+                        result.status,
+                    )
+                    return self._extract_full(
+                        path, on_page_progress=on_page_progress, source_name=name
+                    )
+
+                doc = result.document
+                # Chunk PDF has pages 1..(chunk_end - chunk_start + 1) in Docling
+                for local_one_based in range(1, chunk_end - chunk_start + 2):
+                    page_one_indexed = chunk_start + (local_one_based - 1)
+                    try:
+                        page_text = doc.export_to_markdown(page_no=local_one_based)
+                    except Exception:
+                        page_text = ""
+
+                    start = current_char
+                    end = current_char + len(page_text)
+                    all_pages.append(
+                        {
+                            "page_num": page_one_indexed,
+                            "text": page_text,
+                            "start_char": start,
+                            "end_char": end,
+                        }
+                    )
+                    full_parts.append(page_text)
+                    current_char = end + (2 if page_one_indexed < page_count else 0)
+                    if on_page_progress is not None:
+                        on_page_progress(page_one_indexed, page_count)
+
+                gc.collect()
+                if torch is not None and torch.cuda.is_available():
+                    torch.cuda.empty_cache()
+        finally:
+            for chunk_path, _, _ in chunk_files:
+                try:
+                    chunk_path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+
+        full_text = "\n\n".join(full_parts)
+        _log.info("Parsing complete: %s (%d pages)", name, page_count)
+        return {
+            "text": full_text,
+            "pages": all_pages,
+            "page_count": page_count,
+        }
+
+    def _extract_full(
+        self,
+        path: Path,
+        on_page_progress: OnPageProgress | None = None,
+        source_name: str | None = None,
+    ) -> dict:
+        """Single full-document conversion (fallback when page count is unknown)."""
+        name = source_name or path.name
+        _log.info("Parsing full document: %s", name)
+        result = self._converter.convert(path, raises_on_error=False)
+
+        # Check conversion status
+        if result.status != ConversionStatus.SUCCESS:
+            error_msg = f"PDF conversion failed with status: {result.status}"
+            if hasattr(result, "errors") and result.errors:
+                error_msg += f". Errors: {result.errors}"
+            raise RuntimeError(error_msg)
+
         doc = result.document
         pages_meta = result.pages
 
         full_text = doc.export_to_markdown()
-        code_blocks, formulas, pictures = self._extract_enriched(doc)
-
-        # Build page list with character offsets
         page_count = len(pages_meta)
         pages = []
         current_char = 0
@@ -129,88 +431,31 @@ class PDFExtractor:
                     page_text = ""
                 start = current_char
                 current_char += len(page_text)
-                pages.append({
-                    "page_num": page_no,
-                    "text": page_text,
-                    "start_char": start,
-                    "end_char": current_char,
-                })
+                pages.append(
+                    {
+                        "page_num": page_no,
+                        "text": page_text,
+                        "start_char": start,
+                        "end_char": current_char,
+                    }
+                )
         else:
-            # No page structure: treat whole text as one page
-            pages = [{
-                "page_num": 1,
-                "text": full_text,
-                "start_char": 0,
-                "end_char": len(full_text),
-            }]
+            pages = [
+                {
+                    "page_num": 1,
+                    "text": full_text,
+                    "start_char": 0,
+                    "end_char": len(full_text),
+                }
+            ]
             page_count = 1
 
-        # full_text from export_to_markdown() already includes code, formulas, and
-        # pictures inline in document order (body tree). Do not append them again.
+        if on_page_progress is not None:
+            on_page_progress(page_count, page_count)
 
+        _log.info("Parsing complete: %s (%d pages)", name, page_count)
         return {
             "text": full_text,
             "pages": pages,
             "page_count": page_count,
-            "enriched": {
-                "code_blocks": code_blocks,
-                "formulas": formulas,
-                "pictures": pictures,
-            },
         }
-
-    def _extract_enriched(self, doc) -> tuple[list, list, list]:
-        """Extract code blocks, formulas, and pictures from a DoclingDocument."""
-        code_blocks = []
-        formulas = []
-        pictures = []
-
-        # Code and formula items live in doc.texts (CodeItem, FormulaItem)
-        texts = getattr(doc, "texts", None)
-        if not isinstance(texts, (list, tuple)):
-            texts = []
-        for item in texts:
-            label = getattr(item, "label", None)
-            if label is None:
-                continue
-            label_str = str(label).upper() if hasattr(label, "upper") else str(label)
-            page_no = _page_no_from_item(item)
-
-            if "CODE" in label_str:
-                code_blocks.append({
-                    "language": getattr(item, "code_language", "unknown"),
-                    "code": getattr(item, "text", ""),
-                    "page": page_no,
-                })
-            elif "FORMULA" in label_str:
-                formulas.append({
-                    "latex": getattr(item, "text", ""),
-                    "page": page_no,
-                })
-
-        # Picture items
-        pictures_attr = getattr(doc, "pictures", None)
-        if not isinstance(pictures_attr, (list, tuple)):
-            pictures_attr = []
-        for item in pictures_attr:
-            page_no = _page_no_from_item(item)
-            classification = "unknown"
-            description = ""
-            meta = getattr(item, "meta", None)
-            if meta:
-                cls_field = getattr(meta, "classification", None)
-                if cls_field and hasattr(cls_field, "get_main_prediction"):
-                    try:
-                        classification = cls_field.get_main_prediction().class_name
-                    except Exception:
-                        pass
-                desc_field = getattr(meta, "description", None)
-                if desc_field and hasattr(desc_field, "text"):
-                    description = desc_field.text or ""
-            pictures.append({
-                "classification": classification,
-                "description": description,
-                "page": page_no,
-            })
-
-        return code_blocks, formulas, pictures

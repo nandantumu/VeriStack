@@ -197,10 +197,22 @@ class IngestionProcessor:
         self.db.commit()
 
         try:
-            # Stage 1: Extract PDF with Docling
+            # Stage 1: Extract PDF with Docling (progress updates per page when using page-by-page conversion)
             self._update_progress(job, "parsing", 0.0, message="Starting document parsing...")
             pdf_path = os.path.join(self.pdf_storage_path, document.file_path)
-            extraction_result = self.extractor.extract(pdf_path)
+
+            def on_page_progress(current_page: int, total_pages: int) -> None:
+                progress = 0.33 * (current_page / total_pages) if total_pages else 0.33
+                self._update_progress(
+                    job,
+                    "parsing",
+                    progress,
+                    current=current_page,
+                    total=total_pages,
+                    message=f"Parsed page {current_page} of {total_pages}",
+                )
+
+            extraction_result = self.extractor.extract(pdf_path, on_page_progress=on_page_progress)
 
             # Update document with page count
             document.page_count = extraction_result["page_count"]
@@ -233,38 +245,6 @@ class IngestionProcessor:
                 message=f"Created {len(chunks)} chunks"
             )
 
-            # Extract enriched content and map to chunks
-            enriched_content = extraction_result.get("enriched", {})
-            code_blocks = enriched_content.get("code_blocks", [])
-            formulas = enriched_content.get("formulas", [])
-            pictures = enriched_content.get("pictures", [])
-
-            # Map enriched content to chunks based on page numbers
-            chunk_enriched_map = {}
-            for chunk in chunks:
-                chunk_idx = chunk["chunk_index"]
-                page_start = chunk["page_start"]
-                page_end = chunk["page_end"]
-
-                # Find enriched content in this chunk's page range
-                chunk_codes = [
-                    cb
-                    for cb in code_blocks
-                    if page_start <= cb.get("page", 0) <= page_end
-                ]
-                chunk_formulas = [
-                    f for f in formulas if page_start <= f.get("page", 0) <= page_end
-                ]
-                chunk_pictures = [
-                    p for p in pictures if page_start <= p.get("page", 0) <= page_end
-                ]
-
-                chunk_enriched_map[chunk_idx] = {
-                    "code_blocks": chunk_codes,
-                    "formulas": chunk_formulas,
-                    "pictures": chunk_pictures,
-                }
-
             # Stage 3: Get embeddings for chunks (with progress tracking)
             self._update_progress(
                 job, 
@@ -280,9 +260,6 @@ class IngestionProcessor:
             # Store chunks in metadata DB
             chunk_uuids = []
             for i, chunk in enumerate(chunks):
-                chunk_idx = chunk["chunk_index"]
-                enriched_metadata = chunk_enriched_map.get(chunk_idx, {})
-
                 chunk_obj = Chunk(
                     document_id=document_id,
                     chunk_index=chunk["chunk_index"],
@@ -290,7 +267,7 @@ class IngestionProcessor:
                     page_end=chunk["page_end"],
                     text_preview=chunk["text"][:500],  # Store preview
                     text_length=len(chunk["text"]),
-                    enriched_metadata=enriched_metadata if enriched_metadata else None,
+                    enriched_metadata=None,
                 )
                 self.db.add(chunk_obj)
                 self.db.flush()  # Get the UUID
@@ -303,9 +280,6 @@ class IngestionProcessor:
             for i, (chunk, embedding, chunk_uuid) in enumerate(
                 zip(chunks, embeddings, chunk_uuids)
             ):
-                chunk_idx = chunk["chunk_index"]
-                enriched_metadata = chunk_enriched_map.get(chunk_idx, {})
-
                 payload = {
                     "document_id": str(document_id),
                     "chunk_index": chunk["chunk_index"],
@@ -314,37 +288,6 @@ class IngestionProcessor:
                     "text": chunk["text"],
                     "filename": document.filename,
                 }
-
-                # Add enriched content metadata to payload
-                if enriched_metadata:
-                    has_code = len(enriched_metadata.get("code_blocks", [])) > 0
-                    has_formulas = len(enriched_metadata.get("formulas", [])) > 0
-                    has_pictures = len(enriched_metadata.get("pictures", [])) > 0
-
-                    if has_code or has_formulas or has_pictures:
-                        payload["enriched"] = {
-                            "has_code": has_code,
-                            "has_formulas": has_formulas,
-                            "has_pictures": has_pictures,
-                            "code_languages": list(
-                                set(
-                                    [
-                                        cb.get("language", "unknown")
-                                        for cb in enriched_metadata.get(
-                                            "code_blocks", []
-                                        )
-                                    ]
-                                )
-                            ),
-                            "picture_types": list(
-                                set(
-                                    [
-                                        p.get("classification", "unknown")
-                                        for p in enriched_metadata.get("pictures", [])
-                                    ]
-                                )
-                            ),
-                        }
 
                 # Add document metadata to payload if available
                 if document.title:

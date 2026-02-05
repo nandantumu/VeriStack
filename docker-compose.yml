@@ -128,7 +128,7 @@ services:
       - ENABLE_PICTURE_DESCRIPTION=false
       # Docling GPU acceleration + batching (see: https://docling-project.github.io/docling/usage/gpu/)
       - DOCLING_ACCELERATOR_DEVICE=cuda
-      - DOCLING_THREAD_BATCH_SIZE=8
+      - DOCLING_THREAD_BATCH_SIZE=32
       - WORKER_POLL_INTERVAL=5
       - WORKER_MAX_RETRIES=3
     deploy:

@@ -126,7 +126,7 @@ async def upload_file(
     db.add(job)
     db.commit()
     db.refresh(document)
-    
+    logger.info("Document uploaded: %s (id=%s, job enqueued for worker)", document.filename, document.id)
     return DocumentResponse.from_orm(document)
 
 

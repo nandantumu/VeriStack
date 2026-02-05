@@ -1,8 +1,9 @@
 """Ingestion worker that processes PDF jobs."""
 
+import logging
 import os
-import time
 import sys
+import time
 from datetime import datetime, timedelta
 from sqlalchemy.orm import Session
 from sqlalchemy import and_
@@ -68,6 +69,17 @@ def _claim_next_job(db: Session) -> IngestionJob | None:
 
 def main():
     """Main worker loop."""
+    # Configure logging so ingestion.pdf_extractor and processor logs are visible (e.g. "Parsing PDF ...")
+    log_level = getattr(logging, os.getenv("LOG_LEVEL", "INFO").upper(), logging.INFO)
+    logging.basicConfig(
+        level=log_level,
+        format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
+        datefmt="%Y-%m-%d %H:%M:%S",
+        stream=sys.stdout,
+        force=True,
+    )
+    log = logging.getLogger(__name__)
+
     # Configuration from environment
     # Build QDRANT_URL from QDRANT_HOST and QDRANT_PORT when not set (match api/main.py and docker-compose)
     qdrant_url = os.getenv("QDRANT_URL")
@@ -85,10 +97,7 @@ def main():
     # Initialize clients
     qdrant_client = QdrantClient(url=qdrant_url)
     
-    print(f"Worker started. Polling every {poll_interval} seconds...")
-    print(f"Qdrant: {qdrant_url}")
-    print(f"Embed service: {embed_url}")
-    print(f"PDF storage: {pdf_storage_path}")
+    log.info("Worker started. Polling every %s seconds. Qdrant=%s Embed=%s PDF storage=%s", poll_interval, qdrant_url, embed_url, pdf_storage_path)
     
     while True:
         try:
@@ -98,7 +107,7 @@ def main():
                 # Requeue stale jobs (worker crashes, etc.)
                 requeued = _requeue_stale_jobs(db, stale_after_seconds=stale_after_seconds)
                 if requeued:
-                    print(f"Requeued {requeued} stale job(s)")
+                    log.info("Requeued %s stale job(s)", requeued)
 
                 # Claim and process a single job at a time (safe with multiple workers)
                 job = _claim_next_job(db)
@@ -107,9 +116,7 @@ def main():
                     time.sleep(poll_interval)
                     continue
 
-                print(
-                    f"Processing job {job.id} for document {job.document_id} (attempt {job.attempts}/{job.max_attempts})"
-                )
+                log.info("Processing job %s for document %s (attempt %s/%s)", job.id, job.document_id, job.attempts, job.max_attempts)
 
                 processor = IngestionProcessor(
                     db=db,
@@ -130,23 +137,17 @@ def main():
                         job.heartbeat_at = None
                         job.error_message = result["error"]
                         db.commit()
-                        print(
-                            f"Job {job.id} failed; requeued for retry ({job.attempts}/{job.max_attempts}): {result['error']}"
-                        )
+                        log.warning("Job %s failed; requeued for retry (%s/%s): %s", job.id, job.attempts, job.max_attempts, result["error"])
                     else:
                         # Keep 'failed' set by processor; ensure heartbeat cleared
                         job.heartbeat_at = None
                         db.commit()
-                        print(
-                            f"Job {job.id} failed; no retries left ({job.attempts}/{job.max_attempts}): {result['error']}"
-                        )
+                        log.warning("Job %s failed; no retries left (%s/%s): %s", job.id, job.attempts, job.max_attempts, result["error"])
                 else:
-                    print(
-                        f"Successfully processed document {job.document_id}: {result['chunks_created']} chunks"
-                    )
-                
+                    log.info("Successfully processed document %s: %s chunks", job.document_id, result["chunks_created"])
+
             except Exception as e:
-                print(f"Error processing jobs: {e}", file=sys.stderr)
+                log.exception("Error processing jobs: %s", e)
                 db.rollback()
             finally:
                 db.close()
@@ -154,10 +155,10 @@ def main():
             time.sleep(poll_interval)
             
         except KeyboardInterrupt:
-            print("\nWorker shutting down...")
+            log.info("Worker shutting down...")
             break
         except Exception as e:
-            print(f"Fatal error: {e}", file=sys.stderr)
+            log.exception("Fatal error: %s", e)
             time.sleep(poll_interval)
 
 
