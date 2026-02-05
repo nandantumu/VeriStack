@@ -63,105 +63,100 @@ export async function* chatStream(
 		let buffer = '';
 		let sources: any = null;
 
+		/**
+		 * Try to parse a line as JSON event.
+		 * Returns the parsed event data if successful, null otherwise.
+		 */
+		function tryParseJsonEvent(line: string): any | null {
+			const trimmed = line.trim();
+			if (!trimmed.startsWith('{')) {
+				return null;
+			}
+
+			try {
+				const data = JSON.parse(trimmed);
+				return data;
+			} catch (e) {
+				return null;
+			}
+		}
+
+		/**
+		 * Process a parsed JSON event and yield the appropriate event type.
+		 */
+		function* processJsonEvent(data: any): Generator<ChatEvent, void, unknown> {
+			if (agentic) {
+				const eventType = data.type;
+				if (eventType === 'sources') {
+					sources = data;
+					yield ['sources', data];
+				} else if (eventType === 'planning') {
+					yield ['planning', data];
+				} else if (eventType === 'retrieval') {
+					yield ['retrieval', data];
+				} else if (eventType === 'decision') {
+					yield ['decision', data];
+				} else if (eventType === 'thinking') {
+					yield ['thinking', data.content || ''];
+				} else if (eventType === 'synthesis') {
+					if ('status' in data) {
+						yield ['synthesis_status', data.status];
+					} else {
+						// Synthesis content should be plain text, not JSON
+						yield ['response', data];
+					}
+				}
+			} else {
+				// Regular RAG mode
+				if ('sources' in data) {
+					sources = data;
+					yield ['sources', data];
+				} else if (data.type === 'thinking') {
+					yield ['thinking', data.content || ''];
+				}
+			}
+		}
+
 		try {
 			while (true) {
 				const { done, value } = await reader.read();
 
 				if (done) {
 					// Process any remaining buffer
-					if (buffer.trim()) {
-						// Check if it's JSON
-						if (buffer.trim().startsWith('{')) {
-							try {
-								const data = JSON.parse(buffer.trim());
-								if (agentic) {
-									const eventType = data.type;
-									if (eventType === 'sources') {
-										sources = data;
-										yield ['sources', data];
-									} else if (eventType === 'planning') {
-										yield ['planning', data];
-									} else if (eventType === 'retrieval') {
-										yield ['retrieval', data];
-									} else if (eventType === 'decision') {
-										yield ['decision', data];
-									} else if (eventType === 'thinking') {
-										yield ['thinking', data.content || ''];
-									} else if (eventType === 'synthesis') {
-										if ('status' in data) {
-											yield ['synthesis_status', data.status];
-										} else {
-											yield ['response', data];
-										}
-									}
-								} else {
-									if ('sources' in data) {
-										sources = data;
-										yield ['sources', data];
-									} else if (data.type === 'thinking') {
-										yield ['thinking', data.content || ''];
-									}
-								}
-							} catch (e) {
-								// Not valid JSON, treat as response
-								yield ['response', buffer.trim()];
-							}
+					if (buffer) {
+						const jsonEvent = tryParseJsonEvent(buffer);
+						if (jsonEvent) {
+							yield* processJsonEvent(jsonEvent);
 						} else {
-							yield ['response', buffer.trim()];
+							// Remaining buffer is response content (preserve as-is, no trailing newline needed)
+							yield ['response', buffer];
 						}
 					}
 					break;
 				}
 
 				buffer += decoder.decode(value, { stream: true });
-				const lines = buffer.split('\n');
-				buffer = lines.pop() || ''; // Keep incomplete line in buffer
-
-				for (const line of lines) {
-					if (!line.trim()) continue;
-
-					// Check if line is JSON
-					if (line.trim().startsWith('{')) {
-						try {
-							const data = JSON.parse(line.trim());
-
-							if (agentic) {
-								const eventType = data.type;
-								if (eventType === 'sources') {
-									sources = data;
-									yield ['sources', data];
-								} else if (eventType === 'planning') {
-									yield ['planning', data];
-								} else if (eventType === 'retrieval') {
-									yield ['retrieval', data];
-								} else if (eventType === 'decision') {
-									yield ['decision', data];
-								} else if (eventType === 'thinking') {
-									yield ['thinking', data.content || ''];
-								} else if (eventType === 'synthesis') {
-									if ('status' in data) {
-										yield ['synthesis_status', data.status];
-									} else {
-										yield ['response', data];
-									}
-								}
-							} else {
-								// Regular RAG mode
-								if ('sources' in data) {
-									sources = data;
-									yield ['sources', data];
-								} else if (data.type === 'thinking') {
-									yield ['thinking', data.content || ''];
-								}
-							}
-						} catch (e) {
-							// Not valid JSON, treat as response content
-							yield ['response', line];
-						}
+				
+				// Process complete lines (delimited by \n)
+				// We need to preserve newlines in response content while still detecting JSON events
+				let newlineIndex = buffer.indexOf('\n');
+				
+				while (newlineIndex !== -1) {
+					const line = buffer.substring(0, newlineIndex);
+					buffer = buffer.substring(newlineIndex + 1); // Remove the line and the newline
+					
+					// Try to parse as JSON event
+					const jsonEvent = tryParseJsonEvent(line);
+					if (jsonEvent) {
+						// It's a JSON event - yield it
+						yield* processJsonEvent(jsonEvent);
 					} else {
-						// Plain text response content
-						yield ['response', line];
+						// It's response content - preserve the newline
+						// Empty lines are important for markdown formatting, so don't skip them
+						yield ['response', line + '\n'];
 					}
+					
+					newlineIndex = buffer.indexOf('\n');
 				}
 			}
 
