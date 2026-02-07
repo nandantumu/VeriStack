@@ -61,7 +61,7 @@ export async function getDocuments(filters?: DocumentFilters): Promise<Document[
 
         const url = `${API_URL}/documents${params.toString() ? `?${params.toString()}` : ''}`;
         const response = await fetch(url, {
-            signal: AbortSignal.timeout(5000)
+            signal: AbortSignal.timeout(10000)
         });
 
         if (!response.ok) {
@@ -81,7 +81,7 @@ export async function getDocuments(filters?: DocumentFilters): Promise<Document[
 export async function getDocument(id: string | number): Promise<Document> {
     try {
         const response = await fetch(`${API_URL}/documents/${id}`, {
-            signal: AbortSignal.timeout(5000)
+            signal: AbortSignal.timeout(10000)
         });
 
         if (!response.ok) {

@@ -69,6 +69,16 @@ class Document(Base):
     publication_month = Column(Integer)
     publication_year = Column(Integer)
     tags = Column(JSONBCompat, default=[])
+    
+    # Zotero integration fields
+    zotero_key = Column(String(255))
+    zotero_library_id = Column(String(255))
+    zotero_version = Column(Integer)
+    
+    # Enhanced metadata fields
+    doi = Column(String(255))
+    abstract = Column(Text)
+    item_type = Column(String(100))
 
     chunks = relationship("Chunk", back_populates="document", cascade="all, delete-orphan")
     jobs = relationship("IngestionJob", back_populates="document", cascade="all, delete-orphan")

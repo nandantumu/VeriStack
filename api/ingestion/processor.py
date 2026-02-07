@@ -7,7 +7,15 @@ from datetime import datetime
 from typing import Dict, Optional
 from sqlalchemy.orm import Session
 from qdrant_client import QdrantClient
-from qdrant_client.models import Distance, VectorParams, PointStruct
+from qdrant_client.models import (
+    Distance,
+    VectorParams,
+    PointStruct,
+    Document,
+    SparseVectorParams,
+    SparseIndexParams,
+    Modifier,
+)
 import httpx
 
 from models.database import Document, Chunk, IngestionJob
@@ -34,6 +42,8 @@ class IngestionProcessor:
         self._progress_lock = (
             threading.Lock()
         )  # Protect database updates from parallel threads
+        self._use_named_vectors = False
+        self._bm25_enabled = False
 
         # Configure extractor with environment variables
         enable_code = os.getenv("ENABLE_CODE_ENRICHMENT", "true").lower() == "true"
@@ -75,8 +85,41 @@ class IngestionProcessor:
                 size = self._get_embedding_dimension()
                 self.qdrant.create_collection(
                     collection_name=self.collection_name,
-                    vectors_config=VectorParams(size=size, distance=Distance.COSINE),
+                    vectors_config={
+                        "dense": VectorParams(size=size, distance=Distance.COSINE)
+                    },
+                    sparse_vectors_config={
+                        "bm25": SparseVectorParams(
+                            index=SparseIndexParams(full_scan_threshold=10000),
+                            modifier=Modifier.IDF,
+                        )
+                    },
                 )
+            else:
+                try:
+                    self.qdrant.update_collection(
+                        collection_name=self.collection_name,
+                        sparse_vectors_config={
+                            "bm25": SparseVectorParams(
+                                index=SparseIndexParams(full_scan_threshold=10000),
+                                modifier=Modifier.IDF,
+                            )
+                        },
+                    )
+                except Exception as e:
+                    print(
+                        "Warning: Could not update collection to add BM25 sparse vector. "
+                        f"Reason: {e}"
+                    )
+
+            try:
+                info = self.qdrant.get_collection(self.collection_name)
+                vectors = info.config.params.vectors
+                self._use_named_vectors = isinstance(vectors, dict)
+                sparse_vectors = getattr(info.config.params, "sparse_vectors", None)
+                self._bm25_enabled = isinstance(sparse_vectors, dict) and "bm25" in sparse_vectors
+            except Exception as e:
+                print(f"Warning: Could not inspect collection config: {e}")
         except Exception as e:
             print(f"Warning: Could not ensure collection exists: {e}")
 
@@ -317,8 +360,18 @@ class IngestionProcessor:
                 if document.tags:
                     payload["tags"] = document.tags
 
+                if self._use_named_vectors and self._bm25_enabled:
+                    vector = {
+                        "dense": embedding,
+                        "bm25": Document(text=chunk["text"], model="Qdrant/bm25"),
+                    }
+                elif self._use_named_vectors:
+                    vector = {"dense": embedding}
+                else:
+                    vector = embedding
+
                 points.append(
-                    PointStruct(id=str(chunk_uuid), vector=embedding, payload=payload)
+                    PointStruct(id=str(chunk_uuid), vector=vector, payload=payload)
                 )
 
             # Batch upload to Qdrant

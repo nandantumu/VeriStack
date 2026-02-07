@@ -22,6 +22,10 @@ from models.schemas import (
     DocumentUpdate,
     TagUpdate,
     ProgressResponse,
+    ZoteroItemResponse,
+    ZoteroImportRequest,
+    ZoteroImportBatchRequest,
+    ZoteroImportResponse,
 )
 from rag.retriever import RAGRetriever
 from rag.llm_client import OllamaClient
@@ -31,6 +35,7 @@ from services.document_service import DocumentService
 from services.chat_service import ChatService
 from services.health_service import HealthService
 from services.qdrant_service import QdrantService
+from services.zotero_service import ZoteroService
 
 # Configure logging
 logging.basicConfig(
@@ -62,6 +67,22 @@ qdrant_service = QdrantService(qdrant_client)
 document_service = DocumentService(qdrant_client, settings.QDRANT_COLLECTION)
 chat_service = ChatService(retriever, llm_client)
 health_service = HealthService(qdrant_client)
+
+# Initialize Zotero service if configured
+zotero_service = None
+if settings.ZOTERO_API_KEY and settings.ZOTERO_LIBRARY_ID:
+    try:
+        zotero_service = ZoteroService(
+            library_id=settings.ZOTERO_LIBRARY_ID,
+            library_type=settings.ZOTERO_LIBRARY_TYPE,
+            api_key=settings.ZOTERO_API_KEY,
+            library_local=settings.ZOTERO_LIBRARY_LOCAL,
+        )
+        logger.info("Zotero service initialized successfully")
+    except Exception as e:
+        logger.warning(f"Failed to initialize Zotero service: {e}")
+else:
+    logger.info("Zotero service not configured (missing API key or library ID)")
 
 # Ensure collection exists on startup
 qdrant_service.ensure_collection_exists()
@@ -338,6 +359,271 @@ async def delete_document(document_id: uuid.UUID, db: Session = Depends(get_db))
         raise HTTPException(
             status_code=500, detail=f"Failed to delete document: {str(e)}"
         )
+
+
+# ===== Zotero Integration Endpoints =====
+
+
+@app.get("/zotero/search", response_model=List[ZoteroItemResponse])
+async def search_zotero_library(
+    query: Optional[str] = None, limit: int = 50, db: Session = Depends(get_db)
+):
+    """Search Zotero library for items."""
+    if not zotero_service:
+        raise HTTPException(
+            status_code=503,
+            detail="Zotero service not configured. Please set ZOTERO_API_KEY and ZOTERO_LIBRARY_ID.",
+        )
+
+    try:
+        if query:
+            items = zotero_service.search_items(query, limit=limit)
+        else:
+            items = zotero_service.get_all_items(limit=limit)
+
+        # Check which items already exist in VeriStack
+        response_items = []
+        for item in items:
+            zotero_key = item.get("key")
+            existing_doc = (
+                db.query(Document).filter(Document.zotero_key == zotero_key).first()
+            )
+
+            # Check if item has PDF attachment
+            has_pdf = zotero_service.has_pdf_attachment(zotero_key)
+
+            response_items.append(
+                ZoteroItemResponse(
+                    key=item["key"],
+                    version=item["version"],
+                    title=item.get("title"),
+                    authors=item.get("authors", []),
+                    venue=item.get("venue"),
+                    year=item.get("year"),
+                    doi=item.get("doi"),
+                    abstract=item.get("abstract"),
+                    item_type=item.get("item_type"),
+                    tags=item.get("tags", []),
+                    has_pdf=has_pdf,
+                    exists_in_veristack=existing_doc is not None,
+                    veristack_document_id=existing_doc.id if existing_doc else None,
+                )
+            )
+
+        return response_items
+    except Exception as e:
+        logger.error(f"Failed to search Zotero library: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+@app.get("/zotero/items/{item_key}", response_model=ZoteroItemResponse)
+async def get_zotero_item(item_key: str, db: Session = Depends(get_db)):
+    """Get a specific Zotero item by key."""
+    if not zotero_service:
+        raise HTTPException(
+            status_code=503,
+            detail="Zotero service not configured. Please set ZOTERO_API_KEY and ZOTERO_LIBRARY_ID.",
+        )
+
+    try:
+        item = zotero_service.get_item(item_key)
+        if not item:
+            raise HTTPException(
+                status_code=404, detail="Item not found in Zotero library"
+            )
+
+        # Check if exists in VeriStack
+        existing_doc = (
+            db.query(Document).filter(Document.zotero_key == item_key).first()
+        )
+
+        has_pdf = zotero_service.has_pdf_attachment(item_key)
+
+        return ZoteroItemResponse(
+            key=item["key"],
+            version=item["version"],
+            title=item.get("title"),
+            authors=item.get("authors", []),
+            venue=item.get("venue"),
+            year=item.get("year"),
+            doi=item.get("doi"),
+            abstract=item.get("abstract"),
+            item_type=item.get("item_type"),
+            tags=item.get("tags", []),
+            has_pdf=has_pdf,
+            exists_in_veristack=existing_doc is not None,
+            veristack_document_id=existing_doc.id if existing_doc else None,
+        )
+    except HTTPException:
+        raise
+    except Exception as e:
+        logger.error(f"Failed to get Zotero item {item_key}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
+
+
+# Batch import must come BEFORE single import to avoid route matching issues
+@app.post("/zotero/import/batch", response_model=List[ZoteroImportResponse])
+async def import_zotero_items_batch(
+    request: ZoteroImportBatchRequest, db: Session = Depends(get_db)
+):
+    """Import multiple Zotero items into VeriStack."""
+    if not zotero_service:
+        raise HTTPException(
+            status_code=503,
+            detail="Zotero service not configured. Please set ZOTERO_API_KEY and ZOTERO_LIBRARY_ID.",
+        )
+
+    results = []
+    for item_key in request.item_keys:
+        try:
+            result = await import_zotero_item(
+                item_key=item_key, update_if_exists=request.update_if_exists, db=db
+            )
+            results.append(result)
+        except HTTPException as e:
+            # Add error result for this item
+            results.append(
+                ZoteroImportResponse(
+                    document_id=uuid.uuid4(),  # Dummy ID for failed import
+                    item_key=item_key,
+                    status="failed",
+                    message=e.detail,
+                )
+            )
+        except Exception as e:
+            results.append(
+                ZoteroImportResponse(
+                    document_id=uuid.uuid4(),
+                    item_key=item_key,
+                    status="failed",
+                    message=str(e),
+                )
+            )
+
+    return results
+
+
+@app.post("/zotero/import/{item_key}", response_model=ZoteroImportResponse)
+async def import_zotero_item(
+    item_key: str, update_if_exists: bool = False, db: Session = Depends(get_db)
+):
+    """Import a Zotero item into VeriStack."""
+    if not zotero_service:
+        raise HTTPException(
+            status_code=503,
+            detail="Zotero service not configured. Please set ZOTERO_API_KEY and ZOTERO_LIBRARY_ID.",
+        )
+
+    try:
+        # Check if already exists
+        existing_doc = (
+            db.query(Document).filter(Document.zotero_key == item_key).first()
+        )
+
+        if existing_doc and not update_if_exists:
+            return ZoteroImportResponse(
+                document_id=existing_doc.id,
+                item_key=item_key,
+                status="already_exists",
+                message="Document already exists in VeriStack. Set update_if_exists=true to update metadata.",
+            )
+
+        # Get item metadata
+        item = zotero_service.get_item(item_key)
+        if not item:
+            raise HTTPException(
+                status_code=404, detail="Item not found in Zotero library"
+            )
+
+        # Download PDF
+        pdf_content = zotero_service.download_pdf(item_key)
+        if not pdf_content:
+            raise HTTPException(
+                status_code=404, detail="No PDF attachment found for this item"
+            )
+
+        if existing_doc and update_if_exists:
+            # Update existing document metadata
+            existing_doc.title = item.get("title")
+            existing_doc.authors = item.get("authors", [])
+            existing_doc.venue = item.get("venue")
+            existing_doc.publication_year = item.get("year")
+            existing_doc.doi = item.get("doi")
+            existing_doc.abstract = item.get("abstract")
+            existing_doc.item_type = item.get("item_type")
+            existing_doc.tags = item.get("tags", [])
+            existing_doc.zotero_version = item.get("version")
+            db.commit()
+
+            # Update Qdrant payload
+            document_service.update_qdrant_payload_for_document(
+                existing_doc.id, existing_doc, db
+            )
+
+            return ZoteroImportResponse(
+                document_id=existing_doc.id,
+                item_key=item_key,
+                status="updated",
+                message="Document metadata updated from Zotero",
+            )
+
+        # Create new document
+        file_id = str(uuid.uuid4())
+        file_path = f"{file_id}.pdf"
+        full_path = os.path.join(settings.PDF_STORAGE_PATH, file_path)
+
+        # Ensure directory exists
+        os.makedirs(settings.PDF_STORAGE_PATH, exist_ok=True)
+
+        # Save PDF file
+        with open(full_path, "wb") as f:
+            f.write(pdf_content)
+
+        file_size = len(pdf_content)
+
+        # Create document record with Zotero metadata
+        filename = f"{item.get('title', 'untitled')[:100]}.pdf"
+        document = Document(
+            filename=filename,
+            file_path=file_path,
+            file_size=file_size,
+            status="pending",
+            title=item.get("title"),
+            authors=item.get("authors", []),
+            venue=item.get("venue"),
+            publication_year=item.get("year"),
+            doi=item.get("doi"),
+            abstract=item.get("abstract"),
+            item_type=item.get("item_type"),
+            tags=item.get("tags", []),
+            zotero_key=item_key,
+            zotero_library_id=settings.ZOTERO_LIBRARY_ID,
+            zotero_version=item.get("version"),
+        )
+        db.add(document)
+        db.flush()
+
+        # Create ingestion job
+        job = IngestionJob(document_id=document.id, status="pending")
+        db.add(job)
+        db.commit()
+        db.refresh(document)
+
+        logger.info(f"Zotero item imported: {item_key} -> document {document.id}")
+
+        return ZoteroImportResponse(
+            document_id=document.id,
+            item_key=item_key,
+            status="imported",
+            message="Document imported successfully and queued for processing",
+        )
+
+    except HTTPException:
+        raise
+    except Exception as e:
+        db.rollback()
+        logger.error(f"Failed to import Zotero item {item_key}: {e}")
+        raise HTTPException(status_code=500, detail=str(e))
 
 
 @app.post("/chat")

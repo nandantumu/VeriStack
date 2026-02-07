@@ -15,7 +15,15 @@ CREATE TABLE IF NOT EXISTS documents (
     venue VARCHAR(255),
     publication_month INTEGER,
     publication_year INTEGER,
-    tags JSONB DEFAULT '[]'::jsonb
+    tags JSONB DEFAULT '[]'::jsonb,
+    -- Zotero integration fields
+    zotero_key VARCHAR(255),
+    zotero_library_id VARCHAR(255),
+    zotero_version INTEGER,
+    -- Enhanced metadata fields
+    doi VARCHAR(255),
+    abstract TEXT,
+    item_type VARCHAR(100)
 );
 
 -- Chunks table
@@ -55,6 +63,9 @@ CREATE INDEX IF NOT EXISTS idx_ingestion_jobs_document_id ON ingestion_jobs(docu
 CREATE INDEX IF NOT EXISTS idx_documents_tags ON documents USING GIN(tags);
 CREATE INDEX IF NOT EXISTS idx_documents_venue ON documents(venue);
 CREATE INDEX IF NOT EXISTS idx_documents_year ON documents(publication_year);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_documents_zotero_key_unique ON documents(zotero_key) WHERE zotero_key IS NOT NULL;
+CREATE INDEX IF NOT EXISTS idx_documents_doi ON documents(doi);
+CREATE INDEX IF NOT EXISTS idx_documents_item_type ON documents(item_type);
 
 -- Function to update updated_at timestamp
 CREATE OR REPLACE FUNCTION update_updated_at_column()

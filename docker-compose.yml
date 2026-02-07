@@ -95,6 +95,19 @@ services:
     ports:
       - "8000:8000"
     env_file: .env.example
+    secrets:
+      - source: zotero_api_key
+        target: zotero_api_key.secret
+      - source: zotero_library_id
+        target: zotero_library_id.secret
+    environment:
+      # Zotero integration (optional)
+      # Set these in .env or .env.example to enable Zotero library access
+      # Get API key from: https://www.zotero.org/settings/keys
+      ZOTERO_API_KEY: /run/secrets/zotero_api_key.secret
+      ZOTERO_LIBRARY_ID: /run/secrets/zotero_library_id.secret
+      ZOTERO_LIBRARY_TYPE: ${ZOTERO_LIBRARY_TYPE:-user}
+      ZOTERO_LIBRARY_LOCAL: False
     volumes:
       - pdf_storage:/data/pdfs
     depends_on:
@@ -308,6 +321,14 @@ volumes:
   grafana_data:
     driver: local
 
+secrets:
+  zotero_api_key:
+    file: ./secrets/zotero_api_key.secret
+  zotero_library_id:
+    file: ./secrets/zotero_library_id.secret
+
 networks:
   veristack:
     driver: bridge
+
+

@@ -13,6 +13,7 @@ qdrant-client==1.7.0
 docling[asr,vlm]==1.0.0
 deepsearch-toolkit
 tiktoken==0.5.2
+pyzotero==1.5.18
 python-dotenv==1.0.0
 pytest==7.4.3
 pytest-asyncio==0.21.1

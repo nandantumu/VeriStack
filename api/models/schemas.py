@@ -27,6 +27,16 @@ class DocumentResponse(BaseModel):
     publication_month: Optional[int] = None
     publication_year: Optional[int] = None
     tags: List[str] = Field(default_factory=list)
+    
+    # Zotero integration fields
+    zotero_key: Optional[str] = None
+    zotero_library_id: Optional[str] = None
+    zotero_version: Optional[int] = None
+    
+    # Enhanced metadata fields
+    doi: Optional[str] = None
+    abstract: Optional[str] = None
+    item_type: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -38,6 +48,9 @@ class DocumentUpdate(BaseModel):
     venue: Optional[str] = None
     publication_month: Optional[int] = None
     publication_year: Optional[int] = None
+    doi: Optional[str] = None
+    abstract: Optional[str] = None
+    item_type: Optional[str] = None
 
 
 class TagUpdate(BaseModel):
@@ -84,3 +97,41 @@ class ProgressResponse(BaseModel):
     total: Optional[int] = None  # Total chunks/pages
     message: Optional[str] = None  # Human-readable message
     error: Optional[str] = None  # Error message if failed
+
+
+class ZoteroItemResponse(BaseModel):
+    """Zotero item metadata response."""
+    key: str
+    version: int
+    title: Optional[str] = None
+    authors: List[str] = Field(default_factory=list)
+    venue: Optional[str] = None
+    year: Optional[int] = None
+    doi: Optional[str] = None
+    abstract: Optional[str] = None
+    item_type: Optional[str] = None
+    tags: List[str] = Field(default_factory=list)
+    has_pdf: bool = False
+    exists_in_veristack: bool = False
+    veristack_document_id: Optional[UUID] = None
+
+
+class ZoteroImportRequest(BaseModel):
+    """Request to import a Zotero item."""
+    item_key: str
+    update_if_exists: bool = False
+
+
+class ZoteroImportBatchRequest(BaseModel):
+    """Request to import multiple Zotero items."""
+    item_keys: List[str]
+    update_if_exists: bool = False
+
+
+class ZoteroImportResponse(BaseModel):
+    """Response from Zotero import."""
+    document_id: UUID
+    item_key: str
+    status: str  # "imported", "updated", "already_exists"
+    message: Optional[str] = None
+
