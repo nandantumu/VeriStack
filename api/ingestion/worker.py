@@ -88,24 +88,38 @@ def main():
         qdrant_port = os.getenv("QDRANT_PORT", "6333")
         qdrant_url = f"http://{qdrant_host}:{qdrant_port}"
     # Match API/main: docker-compose sets EMBED_SERVICE_URL
-    embed_url = os.getenv("EMBED_SERVICE_URL", os.getenv("EMBED_URL", "http://localhost:8080"))
+    embed_url = os.getenv(
+        "EMBED_SERVICE_URL", os.getenv("EMBED_URL", "http://localhost:8080")
+    )
     pdf_storage_path = os.getenv("PDF_STORAGE_PATH", "/data/pdfs")
+    markdown_storage_path = os.getenv("MARKDOWN_STORAGE_PATH", "/data/markdown")
     collection_name = os.getenv("QDRANT_COLLECTION_NAME", "documents")
     poll_interval = int(os.getenv("WORKER_POLL_INTERVAL", "5"))
-    stale_after_seconds = int(os.getenv("WORKER_JOB_STALE_AFTER_SECONDS", "300"))  # 5 minutes
+    stale_after_seconds = int(
+        os.getenv("WORKER_JOB_STALE_AFTER_SECONDS", "300")
+    )  # 5 minutes
 
     # Initialize clients
     qdrant_client = QdrantClient(url=qdrant_url)
-    
-    log.info("Worker started. Polling every %s seconds. Qdrant=%s Embed=%s PDF storage=%s", poll_interval, qdrant_url, embed_url, pdf_storage_path)
-    
+
+    log.info(
+        "Worker started. Polling every %s seconds. Qdrant=%s Embed=%s PDF storage=%s Markdown storage=%s",
+        poll_interval,
+        qdrant_url,
+        embed_url,
+        pdf_storage_path,
+        markdown_storage_path,
+    )
+
     while True:
         try:
             db: Session = SessionLocal()
-            
+
             try:
                 # Requeue stale jobs (worker crashes, etc.)
-                requeued = _requeue_stale_jobs(db, stale_after_seconds=stale_after_seconds)
+                requeued = _requeue_stale_jobs(
+                    db, stale_after_seconds=stale_after_seconds
+                )
                 if requeued:
                     log.info("Requeued %s stale job(s)", requeued)
 
@@ -116,13 +130,20 @@ def main():
                     time.sleep(poll_interval)
                     continue
 
-                log.info("Processing job %s for document %s (attempt %s/%s)", job.id, job.document_id, job.attempts, job.max_attempts)
+                log.info(
+                    "Processing job %s for document %s (attempt %s/%s)",
+                    job.id,
+                    job.document_id,
+                    job.attempts,
+                    job.max_attempts,
+                )
 
                 processor = IngestionProcessor(
                     db=db,
                     qdrant_client=qdrant_client,
                     embed_url=embed_url,
                     pdf_storage_path=pdf_storage_path,
+                    markdown_storage_path=markdown_storage_path,
                     collection_name=collection_name,
                 )
 
@@ -137,23 +158,39 @@ def main():
                         job.heartbeat_at = None
                         job.error_message = result["error"]
                         db.commit()
-                        log.warning("Job %s failed; requeued for retry (%s/%s): %s", job.id, job.attempts, job.max_attempts, result["error"])
+                        log.warning(
+                            "Job %s failed; requeued for retry (%s/%s): %s",
+                            job.id,
+                            job.attempts,
+                            job.max_attempts,
+                            result["error"],
+                        )
                     else:
                         # Keep 'failed' set by processor; ensure heartbeat cleared
                         job.heartbeat_at = None
                         db.commit()
-                        log.warning("Job %s failed; no retries left (%s/%s): %s", job.id, job.attempts, job.max_attempts, result["error"])
+                        log.warning(
+                            "Job %s failed; no retries left (%s/%s): %s",
+                            job.id,
+                            job.attempts,
+                            job.max_attempts,
+                            result["error"],
+                        )
                 else:
-                    log.info("Successfully processed document %s: %s chunks", job.document_id, result["chunks_created"])
+                    log.info(
+                        "Successfully processed document %s: %s chunks",
+                        job.document_id,
+                        result["chunks_created"],
+                    )
 
             except Exception as e:
                 log.exception("Error processing jobs: %s", e)
                 db.rollback()
             finally:
                 db.close()
-            
+
             time.sleep(poll_interval)
-            
+
         except KeyboardInterrupt:
             log.info("Worker shutting down...")
             break

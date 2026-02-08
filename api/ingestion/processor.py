@@ -4,6 +4,7 @@ import os
 import uuid
 import threading
 from datetime import datetime
+from pathlib import Path
 from typing import Dict, Optional
 from sqlalchemy.orm import Session
 from qdrant_client import QdrantClient
@@ -11,7 +12,7 @@ from qdrant_client.models import (
     Distance,
     VectorParams,
     PointStruct,
-    Document,
+    Document as QdrantDocument,
     SparseVectorParams,
     SparseIndexParams,
     Modifier,
@@ -32,13 +33,18 @@ class IngestionProcessor:
         qdrant_client: QdrantClient,
         embed_url: str,
         pdf_storage_path: str,
+        markdown_storage_path: str = "/data/markdown",
         collection_name: str = "documents",
     ):
         self.db = db
         self.qdrant = qdrant_client
         self.embed_url = embed_url
         self.pdf_storage_path = pdf_storage_path
+        self.markdown_storage_path = markdown_storage_path
         self.collection_name = collection_name
+
+        # Ensure markdown storage directory exists
+        Path(self.markdown_storage_path).mkdir(parents=True, exist_ok=True)
         self._progress_lock = (
             threading.Lock()
         )  # Protect database updates from parallel threads
@@ -117,7 +123,9 @@ class IngestionProcessor:
                 vectors = info.config.params.vectors
                 self._use_named_vectors = isinstance(vectors, dict)
                 sparse_vectors = getattr(info.config.params, "sparse_vectors", None)
-                self._bm25_enabled = isinstance(sparse_vectors, dict) and "bm25" in sparse_vectors
+                self._bm25_enabled = (
+                    isinstance(sparse_vectors, dict) and "bm25" in sparse_vectors
+                )
             except Exception as e:
                 print(f"Warning: Could not inspect collection config: {e}")
         except Exception as e:
@@ -167,6 +175,28 @@ class IngestionProcessor:
             # Heartbeat: lets the worker detect crashes and requeue stale jobs
             job.heartbeat_at = datetime.utcnow()
             self.db.commit()
+
+    def _save_markdown_file(self, document: Document, markdown_text: str) -> None:
+        """Save the extracted markdown text to a file.
+
+        Args:
+            document: The document being processed.
+            markdown_text: The extracted markdown text.
+        """
+        try:
+            # Create filename: use document filename but replace extension with .md
+            pdf_filename = Path(document.filename)
+            markdown_filename = pdf_filename.stem + ".md"
+            markdown_path = Path(self.markdown_storage_path) / markdown_filename
+
+            # Write markdown to file
+            with open(markdown_path, "w", encoding="utf-8") as f:
+                f.write(markdown_text)
+
+            print(f"Saved markdown to {markdown_path}")
+        except Exception as e:
+            # Log but don't fail the whole ingestion if markdown save fails
+            print(f"Warning: Could not save markdown file for {document.filename}: {e}")
 
     def _embed_texts(self, texts: list) -> list:
         """Get embeddings for a list of texts."""
@@ -271,6 +301,9 @@ class IngestionProcessor:
                 pdf_path, on_page_progress=on_page_progress
             )
 
+            # Save markdown file
+            self._save_markdown_file(document, extraction_result["text"])
+
             # Update document with page count
             document.page_count = extraction_result["page_count"]
             self.db.commit()
@@ -363,7 +396,7 @@ class IngestionProcessor:
                 if self._use_named_vectors and self._bm25_enabled:
                     vector = {
                         "dense": embedding,
-                        "bm25": Document(text=chunk["text"], model="Qdrant/bm25"),
+                        "bm25": QdrantDocument(text=chunk["text"], model="Qdrant/bm25"),
                     }
                 elif self._use_named_vectors:
                     vector = {"dense": embedding}

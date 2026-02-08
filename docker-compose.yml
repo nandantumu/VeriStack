@@ -109,7 +109,8 @@ services:
       ZOTERO_LIBRARY_TYPE: ${ZOTERO_LIBRARY_TYPE:-user}
       ZOTERO_LIBRARY_LOCAL: False
     volumes:
-      - pdf_storage:/data/pdfs
+      - ./data/pdfs:/data/pdfs
+      - ./data/markdown:/data/markdown
     depends_on:
       postgres:
         condition: service_healthy
@@ -139,15 +140,8 @@ services:
       - CHUNK_OVERLAP_TOKENS=50
       - ENABLE_PICTURE_CLASSIFICATION=false
       - ENABLE_PICTURE_DESCRIPTION=false
-      # Docling GPU acceleration + batching (see: https://docling-project.github.io/docling/usage/gpu/)
-      - DOCLING_ACCELERATOR_DEVICE=cuda
-      - DOCLING_THREAD_BATCH_SIZE=32
       - WORKER_POLL_INTERVAL=5
       - WORKER_MAX_RETRIES=3
-      # VLM pipeline (optional): uncomment to use Granite Docling via Ollama instead of standard pipeline
-      # Requires: docker compose exec ollama ollama pull ibm/granite-docling:258m
-      - DOCLING_PIPELINE=vlm
-      - DOCLING_VLM_OLLAMA_URL=http://ollama:11434/v1/chat/completions
     deploy:
       resources:
         reservations:
@@ -156,7 +150,8 @@ services:
               count: all
               capabilities: [ gpu ]
     volumes:
-      - pdf_storage:/data/pdfs
+      - ./data/pdfs:/data/pdfs
+      - ./data/markdown:/data/markdown
     depends_on:
       postgres:
         condition: service_healthy
@@ -192,6 +187,7 @@ services:
       retries: 3
     networks:
       - veristack
+  
   # --- Monitoring (optional): GPU/VRAM + aggregated logs dashboard ---
   # NVIDIA DCGM Exporter – GPU utilization and VRAM metrics (requires NVIDIA drivers + container toolkit)
   # dcgm-exporter:
@@ -304,8 +300,8 @@ services:
   #     - veristack
 
 volumes:
-  pdf_storage:
-    driver: local
+  # pdf_storage:
+  #   driver: local
   postgres_data:
     driver: local
   qdrant_data:

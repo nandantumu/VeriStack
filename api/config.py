@@ -38,6 +38,7 @@ class Settings:
 
     # File storage
     PDF_STORAGE_PATH: str = os.getenv("PDF_STORAGE_PATH", "/data/pdfs")
+    MARKDOWN_STORAGE_PATH: str = os.getenv("MARKDOWN_STORAGE_PATH", "/data/markdown")
 
     # Qdrant configuration
     QDRANT_HOST: str = os.getenv("QDRANT_HOST", "localhost")
