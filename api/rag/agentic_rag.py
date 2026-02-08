@@ -9,7 +9,7 @@ from rag.llm_client import OllamaClient
 
 logger = logging.getLogger(__name__)
 
-DEFAULT_MAX_ITERATIONS = 8
+DEFAULT_MAX_ITERATIONS = 12
 DEFAULT_MAX_RETRIEVAL_PER_STEP = 5
 HISTORY_TURNS = 3
 RETRIEVAL_TOP_K = 20
