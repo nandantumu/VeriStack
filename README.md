@@ -1,14 +1,40 @@
-# VeriStack: Self-Hosted RAG Stack
+# VeriStack: Self-Hosted Agentic RAG Stack
 
-A complete self-hosted Retrieval-Augmented Generation (RAG) stack that runs entirely on your workstation. Upload PDFs, index them with embeddings, and chat with your documents using a self-hosted 14B LLM—all without sending data off your network.
+A complete self-hosted Retrieval-Augmented Generation (RAG) stack that runs entirely on your workstation. Upload PDFs, sync with Zotero, index them with embeddings, and chat with your documents using a self-hosted 14B LLM—all without sending data off your network.
+
+## Usage
+
+### Uploading Documents
+
+![Upload Documents](readme-assets/documents-screencap.png)
+
+1. Open the web UI at http://localhost:8501
+2. Use the sidebar to upload a PDF file
+3. The document will be automatically indexed (extracted, chunked, embedded)
+4. Check the document status in the sidebar
+
+### Chatting with Documents
+
+![Chat Interface](readme-assets/chat-screencap.png)
+
+1. Type your question in the chat interface
+2. The Agentic RAG system will:
+   - Decompose your question into sub-goals (for complex queries)
+   - Iteratively generating search queries for each sub-goal
+   - Retrieve and rerank relevant chunks
+   - Synthesize a final answer with precise citations
+3. Sources are shown with page numbers
 
 ## Features
 
 - 🐳 **Docker Compose Deployment**: Single command to start all services
 - 📄 **PDF Processing**: Extract text from PDFs using Docling with page-level provenance
+- 📚 **Zotero Integration**: Sync and index documents directly from your Zotero library
 - 🔍 **Vector Search**: Qdrant vector database for semantic search
 - 🎯 **Reranking**: Cross-encoder reranking for improved retrieval quality
-- 🤖 **Self-Hosted LLM**: Ollama integration for 14B model inference
+- 🤖 **Agentic RAG**: Multi-step reasoning and retrieval for complex queries
+- 🧠 **Self-Hosted LLM**: Ollama integration for 14B model inference
+- 🖥️ **Modern Web UI**: Fast, responsive interface built with SvelteKit
 - 💾 **Local Data**: All data (PDFs, vectors, metadata) stored in local Docker volumes
 - 🔄 **Backup/Restore**: Simple scripts to backup and restore all data
 
@@ -22,7 +48,7 @@ A complete self-hosted Retrieval-Augmented Generation (RAG) stack that runs enti
      ▼
 ┌─────────┐     ┌─────────┐     ┌─────────┐
 │   Web   │────▶│   API   │────▶│  Worker │
-│ (UI)    │     │         │     │         │
+│ (Svelte)│     │         │     │         │
 └─────────┘     └────┬────┘     └────┬────┘
                      │                │
           ┌──────────┼──────────┐     │
@@ -72,21 +98,19 @@ A complete self-hosted Retrieval-Augmented Generation (RAG) stack that runs enti
 4. **Access the web UI:**
    Open your browser to http://localhost:8501
 
-5. **Upload a PDF and start chatting!**
+5. **Upload a PDF or sync with Zotero and start chatting!**
 
 ## Services
 
 | Service | Port | Description |
 |---------|------|-------------|
-| Web UI (Streamlit) | 8501 | User interface for chat and uploads |
-| API | 8000 | Backend REST API |
+| Web UI (SvelteKit) | 8501 | User interface for chat and uploads |
+| API | 8000 | Backend REST API (FastAPI) |
 | Qdrant | 6333 | Vector database |
 | Postgres | 5432 | Metadata database (internal) |
 | Ollama | 11434 | LLM server |
 | Embed Service | 8080 | Embedding and reranking service (internal) |
-| **Grafana** | **3001** | **Monitoring dashboard (GPU, VRAM, logs)** |
-| Prometheus | 9091 | Metrics storage (GPU/DCGM) |
-| Loki | 3100 | Log aggregation (internal) |
+| **Monitoring** | - | **Dashboard stack (GPU, logs) - Optional/Disabled by default** |
 
 ## Configuration
 
@@ -105,6 +129,15 @@ Variables are grouped in `.env.example` by service (PostgreSQL, embed, API, work
 - **API / LLM**: `LLM_MODEL`, `LLM_TEMPERATURE`, chunk/retrieval sizes, Docling enrichment flags
 - **Worker**: overrides in compose (smaller chunks, picture enrichments off by default)
 - **Web**: `API_URL`
+- **Zotero**: `ZOTERO_API_KEY`, `ZOTERO_LIBRARY_ID` (see secrets)
+
+### Zotero Integration
+
+To enable Zotero synchronization:
+1. Get your API Key from [Zotero Settings > Keys](https://www.zotero.org/settings/keys)
+2. Get your Library ID from the URL of your Zotero library or settings page
+3. Add these to `secrets/zotero_api_key.secret` and `secrets/zotero_library_id.secret` (or use `.env` overrides)
+4. Restart the API service: `docker compose restart api`
 
 ### VLM PDF Parsing (Optional)
 
@@ -141,39 +174,24 @@ To enable VLM parsing:
 - The model runs in Ollama (not in the worker), so no additional GPU memory in the worker container
 - For local (non-Docker) development, use `DOCLING_VLM_OLLAMA_URL=http://localhost:11434/v1/chat/completions`
 
-## Usage
+### Monitoring (GPU, VRAM & logs) - OPTIONAL
 
-### Uploading Documents
+The stack includes an optional monitoring suite: **Grafana** (dashboard), **Prometheus** (metrics), **Loki** (logs), **Promtail** (log collection), **NVIDIA DCGM Exporter** (GPU metrics per device), and a **per-container GPU exporter** (GPU memory per Docker container).
 
-1. Open the web UI at http://localhost:8501
-2. Use the sidebar to upload a PDF file
-3. The document will be automatically indexed (extracted, chunked, embedded)
-4. Check the document status in the sidebar
+**Note:** These services are commented out in `docker-compose.yml` by default to reduce resource usage. To enable monitoring:
 
-### Chatting with Documents
-
-1. Type your question in the chat interface
-2. The system will:
-   - Embed your query
-   - Search for relevant chunks in the vector database
-   - Rerank results for better relevance
-   - Generate an answer using the LLM with retrieved context
-3. Sources are shown with page numbers
-
-### Monitoring (GPU, VRAM & logs)
-
-The stack includes an optional monitoring suite: **Grafana** (dashboard), **Prometheus** (metrics), **Loki** (logs), **Promtail** (log collection), **NVIDIA DCGM Exporter** (GPU metrics per device), and a **per-container GPU exporter** (GPU memory per Docker container). They start with the rest of the stack.
-
-1. **Open Grafana:** http://localhost:3001  
+1. Uncomment the monitoring services in `docker-compose.yml` (Grafana, Prometheus, Loki, Promtail, etc.)
+2. Restart the stack: `docker compose up -d`
+3. **Open Grafana:** http://localhost:3001  
    - Login: `admin` / `admin` (change on first login if desired).
 
-2. **Dashboard:** Open **Dashboards → VeriStack → VeriStack – GPU, VRAM & logs**.  
+4. **Dashboard:** Open **Dashboards → VeriStack → VeriStack – GPU, VRAM & logs**.  
    - **GPU utilization (%)** and **GPU VRAM used** per device (from DCGM).  
    - **Per-container GPU usage**: **GPU memory by container** (stacked and per-line) so you can see which container (e.g. `veristack_embed`, `veristack_worker`, `veristack_ollama`) is using how much VRAM.  
    - **GPU temperature** and **GPU power usage**.  
    - **All container logs** (Loki): aggregated logs from all Docker containers; filter by `container` (e.g. `veristack_api`, `veristack_worker`).
 
-3. **Logs only:** In Grafana go to **Explore**, choose **Loki**, and run e.g. `{container=~"veristack_.+"}` to see VeriStack container logs.
+5. **Logs only:** In Grafana go to **Explore**, choose **Loki**, and run e.g. `{container=~"veristack_.+"}` to see VeriStack container logs.
 
 GPU metrics require the **NVIDIA Container Toolkit** and drivers on the host; see [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/). If you have no GPU, the DCGM exporter may fail to start; you can still use Grafana for Prometheus (self-metrics) and Loki/Promtail for logs.
 
@@ -233,12 +251,13 @@ VeriStack/
 ├── api/                    # Backend API and worker
 │   ├── main.py            # FastAPI application
 │   ├── ingestion/         # PDF processing pipeline
-│   ├── rag/               # Retrieval and generation
+│   ├── rag/               # Retrieval, Agentic RAG, and generation
 │   └── models/            # Database models and schemas
 ├── embed/                 # Embedding service
 │   └── server.py          # Embedding and reranking endpoints
-├── web/                   # Streamlit UI
-│   └── app.py             # Web interface
+├── web/                   # SvelteKit UI
+│   ├── src/               # Frontend source code
+│   └── package.json       # Node dependencies
 ├── monitoring/            # Optional: Grafana, Prometheus, Loki, Promtail, DCGM, per-container GPU
 │   ├── gpu-container-exporter/  # Per-container GPU memory (nvidia-smi + Docker)
 │   ├── prometheus/       # Prometheus config

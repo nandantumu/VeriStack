@@ -22,7 +22,7 @@ This document helps AI agents and contributors keep the repo consistent and corr
 
 ## Documentation and dependencies
 
-- **Check official docs** for any package, library, or service you add or change (e.g. FastAPI, Streamlit, SQLAlchemy, Qdrant, Ollama, sentence-transformers, Docling, Docker/NVIDIA Container Toolkit). Prefer the official source over generic tutorials when resolving API usage, configuration, or compatibility.
+- **Check official docs** for any package, library, or service you add or change (e.g. FastAPI, SvelteKit, SQLAlchemy, Qdrant, Ollama, sentence-transformers, Docling, Docker/NVIDIA Container Toolkit). Prefer the official source over generic tutorials when resolving API usage, configuration, or compatibility.
 - **Try to keep versions up to date** Only pin versions when required. Generally prefer using the latest stable versions of dependencies.
 - When fixing errors or deprecation warnings, verify the recommended approach in the package’s official documentation or changelog before changing code.
 
@@ -30,7 +30,7 @@ This document helps AI agents and contributors keep the repo consistent and corr
 
 - `api/` – Backend API, ingestion worker code, RAG, DB models.
 - `embed/` – Embedding and reranking service.
-- `web/` – Streamlit UI.
+- `web/` – SvelteKit UI.
 - `docker-compose.yml` – Service definitions; GPU is enabled for `ollama`, `embed`, and `worker`.
 - `scripts/` – Backup/restore and other operational scripts.
 
