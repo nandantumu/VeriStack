@@ -14,7 +14,7 @@ docling[asr,vlm]==1.0.0
 deepsearch-toolkit
 tiktoken==0.5.2
 pyzotero==1.5.18
-python-dotenv==1.0.0
+python-dotenv==1.2.2
 pytest==7.4.3
 pytest-asyncio==0.21.1
 pytest-mock==3.12.0
